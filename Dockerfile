@@ -16,7 +16,8 @@ RUN uv sync --locked --no-dev --no-cache \
     && ln -sf /usr/share/sounds/sf2/TimGM6mb.sf2 /app/.venv/lib/python3.12/site-packages/partitura/assets/MuseScore_General.sf3
 COPY --from=notation /notation/package/build/opensheetmusicdisplay.min.js static/vendor/osmd.js
 COPY --from=notation /notation/package/LICENSE static/vendor/OSMD-LICENSE
-COPY scrolly ./scrolly
+COPY examples/*.xml ./examples/
+COPY volti ./volti
 COPY static ./static
 EXPOSE 3000
-CMD ["uvicorn", "scrolly.app:app", "--host", "0.0.0.0", "--port", "3000", "--ws-max-size", "16384", "--ws-max-queue", "8"]
+CMD ["uvicorn", "volti.app:app", "--host", "0.0.0.0", "--port", "3000", "--ws-max-size", "16384", "--ws-max-queue", "8"]

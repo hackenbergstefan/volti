@@ -2,12 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from statistics import median
+from xml.etree import ElementTree as ET
 
 import numpy as np
 import partitura
 
-from scrolly.library import Library
-from scrolly.tracking import Tracker
+from volti.library import Library
+from volti.tracking import Tracker
 
 
 def study(repeat=False):
@@ -30,19 +31,24 @@ def study(repeat=False):
       <part id="P1">""" + "".join(measures) + "</part></score-partwise>").encode()
 
 
-class ScrollyTests(unittest.TestCase):
+class VoltiTests(unittest.TestCase):
     def test_persistent_library(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "library.sqlite"
             library = Library(path)
+            default, = library.list()
+            self.assertEqual(default["title"], "Praeludium in C-Dur, BWV 846")
+            self.assertEqual(default["composer"], "Johann Sebastian Bach")
+            score = ET.fromstring(library.xml(default["id"]))
+            self.assertEqual(len(score.findall("part/measure")), 35)
             key = library.add("studie.xml", study())
             reopened = Library(path)
             self.assertEqual(reopened.list(), [{"id": key, "title": "Kleine Klangstudie",
-                                                "composer": "", "filename": "studie.xml"}])
+                                                "composer": "", "filename": "studie.xml"}, default])
             self.assertIn(b"<staves>2</staves>", reopened.xml(key))
             with self.assertRaises(ValueError):
                 reopened.add("other.xml", b"<test/>")
-            self.assertEqual(len(reopened.list()), 1)
+            self.assertEqual(len(reopened.list()), 2)
 
     def test_live_quarter_bpm_and_bars(self):
         rate = 44100

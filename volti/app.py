@@ -17,11 +17,12 @@ log = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.library = Library(Path(os.environ.get("SCROLLY_DATA", "/data")) / "library.sqlite")
+    data_dir = os.environ.get("VOLTI_DATA", os.environ.get("SCROLLY_DATA", "/data"))
+    app.state.library = Library(Path(data_dir) / "library.sqlite")
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(title="volti", lifespan=lifespan)
 
 
 @app.get("/api/scores")

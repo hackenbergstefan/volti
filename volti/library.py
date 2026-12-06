@@ -7,6 +7,20 @@ from xml.etree import ElementTree as ET
 from defusedxml.ElementTree import fromstring
 from defusedxml.common import DefusedXmlException
 
+DEFAULT_SCORE = Path(__file__).resolve().parents[1] / "examples" / "JohannSebastianBach_PraeludiumInCDur_BWV846_1.xml"
+
+
+def _score_row(score_id: str, filename: str, raw: bytes) -> tuple[str, str, str, str, bytes]:
+    try:
+        root = fromstring(raw)
+    except (ET.ParseError, DefusedXmlException, LookupError, ValueError) as exc:
+        raise ValueError("Die Datei ist kein lesbares MusicXML.") from exc
+    if root.tag != "score-partwise" or not root.findall("part/measure") or root.find(".//note/pitch") is None:
+        raise ValueError("Erwartet wird eine unkomprimierte MusicXML-Partitur mit spielbaren Noten (score-partwise).")
+    title = (root.findtext("work/work-title") or root.findtext("movement-title") or "").strip()
+    composer = (root.findtext("identification/creator[@type='composer']") or "").strip()
+    return score_id, title or Path(filename).stem, composer, filename, ET.tostring(root, encoding="utf-8")
+
 
 class Library:
     def __init__(self, path: Path):
@@ -16,6 +30,8 @@ class Library:
             db.execute("""CREATE TABLE IF NOT EXISTS scores (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, composer TEXT NOT NULL,
                 filename TEXT NOT NULL, xml BLOB NOT NULL)""")
+            db.execute("INSERT INTO scores VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                       _score_row("bach-bwv846", DEFAULT_SCORE.name, DEFAULT_SCORE.read_bytes()))
             db.commit()
 
     def list(self) -> list[dict]:
@@ -31,19 +47,8 @@ class Library:
             return row[0] if row else None
 
     def add(self, filename: str, raw: bytes) -> str:
-        try:
-            root = fromstring(raw)
-        except (ET.ParseError, DefusedXmlException, LookupError, ValueError) as exc:
-            raise ValueError("Die Datei ist kein lesbares MusicXML.") from exc
-        if root.tag != "score-partwise" or not root.findall("part/measure") or root.find(".//note/pitch") is None:
-            raise ValueError("Erwartet wird eine unkomprimierte MusicXML-Partitur mit spielbaren Noten (score-partwise).")
-        title = (root.findtext("work/work-title") or root.findtext("movement-title") or "").strip()
-        composer = (root.findtext("identification/creator[@type='composer']") or "").strip()
         score_id = uuid4().hex
         with closing(sqlite3.connect(self.path)) as db:
-            db.execute("INSERT INTO scores VALUES (?,?,?,?,?)", (
-                score_id, title or Path(filename).stem, composer, filename,
-                ET.tostring(root, encoding="utf-8"),
-            ))
+            db.execute("INSERT INTO scores VALUES (?,?,?,?,?)", _score_row(score_id, filename, raw))
             db.commit()
         return score_id

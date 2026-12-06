@@ -10,7 +10,9 @@ The name **volti** comes from *volti subito* (“turn the page quickly”), an I
 docker compose up --build -d
 ```
 
-Open [localhost:3000](http://localhost:3000) on the Docker host. If port 3000 is already in use, start with `SCROLLY_PORT=3001 docker compose up --build -d` and point nginx at port 3001 instead. The first build downloads CPU-only PyTorch, the notation renderer and the soundfont. Once built, the app needs no external services.
+Open [localhost:3000](http://localhost:3000) on the Docker host. If port 3000 is already in use, start with `VOLTI_PORT=3001 docker compose up --build -d` and point nginx at port 3001 instead. The first build downloads CPU-only PyTorch, the notation renderer and the soundfont. Once built, the app needs no external services.
+
+Existing installations keep the `scrolly` Compose service and `library` volume. `SCROLLY_PORT` still works if `VOLTI_PORT` is unset. When running the server outside Compose, use `VOLTI_DATA` to set the library directory (formerly `SCROLLY_DATA`, still supported; default `/data`).
 
 **On a tablet**, open the app over trusted HTTPS so the browser can access the microphone. Add the following to the existing nginx HTTPS `server` on the Docker host. Keep `/ws/` intact when forwarding the WebSocket upgrade:
 
@@ -33,10 +35,12 @@ The library is shared and has no login. Use it on a trusted network or behind an
 
 ## Play a score
 
-1. Upload an uncompressed MusicXML score (`.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Scores persist in the `library` Compose volume.
+1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Scores persist in the `library` Compose volume.
 2. Open a score and use **− / +** to resize the notation. The tablet remembers your zoom level.
 3. Tap **Mithören** (listen), allow microphone access and wait for **Mikrofon aktiv**. Play from the beginning. A green bar below the staves marks the current measure without covering the notes. Tap **Stopp** to stop streaming.
 4. The BPM display estimates **quarter notes per minute** from changes in score position and elapsed audio sample time, not the tempo printed in the score. A dash (`—`) means there is no estimate yet, or the input has gone quiet.
+
+The [built-in Bach score](examples/JohannSebastianBach_PraeludiumInCDur_BWV846_1.xml) is based on Breitkopf & Härtel's 1866 edition (Plate B.W. XIV) and comes from [OpenSheetMusicDisplay's test data](https://github.com/opensheetmusicdisplay/opensheetmusicdisplay/blob/develop/test/data/JohannSebastianBach_PraeludiumInCDur_BWV846_1.xml).
 
 Pedaling, background noise or skipped measures can affect tracking. Repeats follow the playback order inferred from the score; the tracker does not support starting at an arbitrary measure.
 

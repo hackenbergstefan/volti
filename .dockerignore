@@ -1,8 +1,10 @@
 *
 !pyproject.toml
 !uv.lock
-!scrolly/
-!scrolly/*.py
+!examples/
+!examples/*.xml
+!volti/
+!volti/*.py
 !static/
 !static/*.js
 !static/*.html

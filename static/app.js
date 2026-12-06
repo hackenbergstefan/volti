@@ -1,7 +1,7 @@
 const $ = id => document.getElementById(id);
 let scores = [], renderer = null, selected = null, live = null, current = null;
 let groups = new Map(), viewGeneration = 0;
-let zoom = Number(localStorage.getItem("scrolly.zoom")) || 1;
+let zoom = Number(localStorage.getItem("volti.zoom") ?? localStorage.getItem("scrolly.zoom")) || 1;
 zoom = Math.max(0.5, Math.min(1.8, zoom));
 
 async function request(url, options) {
@@ -88,7 +88,7 @@ function render() {
 for (const [id, delta] of [["smaller", -0.1], ["larger", 0.1]]) {
   $(id).onclick = () => {
     zoom = Math.max(0.5, Math.min(1.8, Math.round((zoom + delta) * 10) / 10));
-    localStorage.setItem("scrolly.zoom", zoom);
+    localStorage.setItem("volti.zoom", zoom);
     render();
   };
 }
