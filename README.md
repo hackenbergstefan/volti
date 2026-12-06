@@ -2,6 +2,8 @@
 
 A digital music stand for acoustic piano. Open a MusicXML score on your tablet and play: pymatchmaker follows the microphone audio on your own server, and the score scrolls with you. The library stores scores, **not microphone recordings**. There is no MIDI input.
 
+The name **volti** comes from *volti subito* (“turn the page quickly”), an Italian instruction often printed as *V.S.* at the bottom of a page of sheet music.
+
 ## Run with Docker Compose
 
 ```sh
