@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>volti · Notenständer</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/vendor/osmd.js"></script>
+<script type="module" src="/app.js"></script>
+<main id="library">
+  <header><small>volti / NOTENSTÄNDER</small><h1>Meine Partituren</h1></header>
+  <div class="tools">
+    <input id="search" type="search" placeholder="Titel, Komponist oder Dateiname" aria-label="Partituren durchsuchen">
+    <button id="upload">MusicXML hochladen</button>
+    <input id="file" type="file" accept=".xml,.musicxml" hidden>
+  </div>
+  <p id="library-status" role="status"></p>
+  <ul id="scores"></ul>
+</main>
+<section id="reader" hidden aria-label="Notenständer">
+  <header id="toolbar">
+    <button id="back" aria-label="Zur Bibliothek">← Bibliothek</button>
+    <strong id="title"></strong>
+    <div class="controls">
+      <button id="smaller" aria-label="Noten verkleinern">−</button><output id="zoom"></output><button id="larger" aria-label="Noten vergrößern">+</button>
+      <span class="tempo"><b id="bpm">—</b> BPM</span>
+      <button id="listen">Mithören</button>
+    </div>
+    <span id="status" role="status"></span>
+  </header>
+  <div id="paper"><div id="notation"></div><div id="marker" hidden></div></div>
+</section>
+</html>

@@ -1,0 +1,11 @@
+services:
+  scrolly:
+    build: .
+    ports:
+      - "127.0.0.1:${SCROLLY_PORT:-3000}:3000"
+    volumes:
+      - library:/data
+    restart: unless-stopped
+
+volumes:
+  library:

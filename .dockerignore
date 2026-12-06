@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!uv.lock
+!scrolly/
+!scrolly/*.py
+!static/
+!static/*.js
+!static/*.html
+!static/*.css
