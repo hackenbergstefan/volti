@@ -1,3 +1,9 @@
+"""FastAPI application serving the volti score library, live WebSocket tracker, and UI.
+
+Microphone audio is processed strictly in memory along the WebSocket stream and
+never persisted to disk.
+"""
+
 import asyncio
 import logging
 import os
@@ -8,8 +14,8 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from .library import Library
-from .tracking import Tracker
+from .library import Library, ScoreSummary
+from .tracking import Tracker, TrackingState
 
 MAX_SCORE_BYTES = 8 * 1024 * 1024
 log = logging.getLogger("uvicorn.error")
@@ -17,6 +23,7 @@ log = logging.getLogger("uvicorn.error")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Open the SQLite library in VOLTI_DATA (falling back to legacy SCROLLY_DATA)."""
     data_dir = os.environ.get("VOLTI_DATA", os.environ.get("SCROLLY_DATA", "/data"))
     app.state.library = Library(Path(data_dir) / "library.sqlite")
     yield
@@ -26,15 +33,18 @@ app = FastAPI(title="volti", lifespan=lifespan)
 
 
 @app.get("/api/scores")
-def scores(request: Request):
+def scores(request: Request) -> list[ScoreSummary]:
+    """List metadata for all stored MusicXML scores."""
     return request.app.state.library.list()
 
 
 @app.post("/api/scores", status_code=201)
-async def upload(request: Request, filename: str):
+async def upload(request: Request, filename: str) -> dict[str, str]:
+    """Stream, validate, and store an uploaded uncompressed MusicXML score."""
     if not filename.lower().endswith((".musicxml", ".xml")) or len(filename) > 255:
         raise HTTPException(400, "Bitte eine .musicxml- oder .xml-Datei auswählen.")
     data = bytearray()
+    # Enforce the 8 MiB ceiling incrementally while streaming chunks.
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_SCORE_BYTES:
             raise HTTPException(413, "Maximale Dateigröße: 8 MiB.")
@@ -47,15 +57,18 @@ async def upload(request: Request, filename: str):
 
 
 @app.get("/api/scores/{score_id}")
-def score(request: Request, score_id: str):
+def score(request: Request, score_id: str) -> Response:
+    """Serve the stored MusicXML payload for a single score."""
     xml = request.app.state.library.xml(score_id)
     if xml is None:
         raise HTTPException(404, "Partitur nicht gefunden.")
+    # Force attachment disposition so browsers never execute uploaded XML as an active page.
     return Response(xml, media_type="application/xml", headers={"Content-Disposition": "attachment"})
 
 
 @app.websocket("/ws/live/{score_id}")
-async def follow(ws: WebSocket, score_id: str, rate: int):
+async def follow(ws: WebSocket, score_id: str, rate: int) -> None:
+    """Stream binary microphone PCM frames and emit measure/BPM tracking updates."""
     await ws.accept()
     try:
         if not 16000 <= rate <= 96000:
@@ -65,7 +78,7 @@ async def follow(ws: WebSocket, score_id: str, rate: int):
             raise ValueError("Partitur nicht gefunden.")
         tracker = await asyncio.to_thread(Tracker, xml, rate)
         await ws.send_json({"ready": True, "hop": tracker.hop})
-        last = None
+        last: TrackingState | None = None
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":
@@ -73,6 +86,7 @@ async def follow(ws: WebSocket, score_id: str, rate: int):
             if not isinstance(message.get("bytes"), bytes):
                 raise ValueError("Es werden binäre Mikrofonframes erwartet.")
             state = await asyncio.to_thread(tracker.push, message["bytes"])
+            # Emit updates only when measure or BPM changes to keep the socket quiet.
             if state != last:
                 await ws.send_json(state)
                 last = state
@@ -80,6 +94,7 @@ async def follow(ws: WebSocket, score_id: str, rate: int):
         return
     except Exception as exc:
         log.exception("Live-Tracking für %s fehlgeschlagen", score_id)
+        # ValueError carries localized user-facing German guidance; hide internal details otherwise.
         detail = str(exc) if isinstance(exc, ValueError) else "Das Live-Tracking ist fehlgeschlagen. Details im Serverprotokoll."
         try:
             await ws.send_json({"error": detail})

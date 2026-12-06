@@ -44,7 +44,9 @@ The [built-in Bach score](examples/JohannSebastianBach_PraeludiumInCDur_BWV846_1
 
 Pedaling, background noise or skipped measures can affect tracking. Repeats follow the playback order inferred from the score; the tracker does not support starting at an arbitrary measure.
 
-## Python development and tests
+## Development and tests
+
+### Python backend
 
 Use [uv](https://docs.astral.sh/uv/) to manage Python 3.12 and the project environment:
 
@@ -54,11 +56,21 @@ uv sync --locked
 
 Use `uv add` or `uv remove` to change dependencies and commit both [pyproject.toml](pyproject.toml) and [uv.lock](uv.lock). The Linux build uses the CPU-only PyTorch index; no GPU or host audio device is required.
 
-The simplest way to run the tests is in the app image, which includes FluidSynth, libsndfile and the soundfont:
+The simplest way to run the pytest suite is in the app image, which includes FluidSynth, libsndfile and the soundfont:
 
 ```sh
 docker compose build
-docker compose run --rm --no-deps -v "$PWD/tests:/tests:ro" scrolly uv run --locked python -m unittest discover -s /tests
+docker compose run --rm --no-deps -v "$PWD/tests:/tests:ro" scrolly uv run --locked pytest /tests
 ```
 
-On a machine with the same native dependencies and a working Partitura soundfont, run `uv run --locked python -m unittest discover -s tests` instead. The tests cover library persistence, repeated measures, and measure and tempo detection using synthesized two-handed piano audio.
+On a machine with the same native dependencies and a working Partitura soundfont, run `uv run --locked pytest` instead. The tests cover library persistence, repeated measures, and measure and tempo detection using synthesized two-handed piano audio.
+
+### TypeScript frontend
+
+The tablet UI and microphone AudioWorklet live in `frontend/` and compile into `static/dist/` during the Docker build or locally via npm:
+
+```sh
+npm ci
+npm run build
+npm run typecheck
+```

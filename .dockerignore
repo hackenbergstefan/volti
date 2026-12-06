@@ -1,11 +1,15 @@
 *
 !pyproject.toml
 !uv.lock
+!package.json
+!package-lock.json
+!tsconfig.json
 !examples/
 !examples/*.xml
+!frontend/
+!frontend/*.ts
 !volti/
 !volti/*.py
 !static/
-!static/*.js
 !static/*.html
 !static/*.css

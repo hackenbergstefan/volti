@@ -1,12 +1,26 @@
+"""Live audio-to-score tracking and sample-time tempo estimation.
+
+Wraps pymatchmaker's online score follower so browser microphone frames can be
+processed synchronously without recording audio or spawning device listeners.
+"""
+
 from bisect import bisect_right
 from collections import deque
 from queue import SimpleQueue
 from tempfile import NamedTemporaryFile
+from typing import TypedDict
 from xml.etree import ElementTree as ET
 
 import numpy as np
 from matchmaker import Matchmaker
 from partitura.score import Measure
+
+
+class TrackingState(TypedDict):
+    """Current 0-based printed measure index and estimated quarter-note BPM."""
+
+    measure: int
+    bpm: int | None
 
 
 class Tempo:
@@ -17,15 +31,22 @@ class Tempo:
         self.last_advance = 0.0
 
     def update(self, seconds: float, quarter: float) -> int | None:
+        """Record a ``(sample_seconds, quarter_position)`` observation and estimate BPM.
+
+        Fits an ordinary least-squares slope over the last 3 seconds of steady
+        forward progress, returning None during pauses, jumps, or insufficient span.
+        """
         if self.points:
             t, q = self.points[-1]
             delta = quarter - q
+            # Reset the regression window on time gaps, backwards jumps, or implausible leaps.
             if seconds <= t or seconds - t > 1 or delta < -0.05 or delta > max(1, 5 * (seconds - t)):
                 self.points.clear()
             elif delta > 0.001:
                 self.last_advance = seconds
         if not self.points:
             self.last_advance = seconds
+        # Clear stale tempo history if the score position has stalled for more than 1.2s.
         if seconds - self.last_advance > 1.2:
             self.points.clear()
         self.points.append((seconds, quarter))
@@ -41,22 +62,31 @@ class Tempo:
 
 
 class BrowserInput:
-    # Matchmaker accepts an external stream. We drive its follower one frame at
-    # a time so disconnects and audio backpressure need no background listener.
+    """Minimal stream stub accepted by Matchmaker for externally driven frames.
+
+    Driving Matchmaker one hop at a time avoids background audio threads and
+    gives the WebSocket loop direct control over disconnects and backpressure.
+    """
+
     def __init__(self):
-        self.queue = SimpleQueue()
+        self.queue: SimpleQueue[bytes] = SimpleQueue()
 
 
 class Tracker:
+    """Online score follower mapping incoming PCM audio hops to printed measures and BPM."""
+
     def __init__(self, xml: bytes, rate: int):
+        """Prepare a Matchmaker follower for ``xml`` at the browser's microphone ``rate``."""
         self.rate = rate
+        # Process ~30 hops per second (~33 ms latency) with a 2-hop overlapping window.
         self.hop = round(rate / 30)
         self.frames = 0
         self.tempo = Tempo()
         self.previous = np.zeros(self.hop, dtype=np.float32)
         root = ET.fromstring(xml)
         # Partitura preserves measure.name when unfolding repeats. Use stable
-        # ordinals in its private copy, even for pickups and duplicate labels.
+        # 1-based ordinals in its private copy so pickups and duplicate bar numbers
+        # still map back to OSMD's 0-based printed measure list.
         for part in root.findall("part"):
             for index, measure in enumerate(part.findall("measure")):
                 measure.set("number", str(index + 1))
@@ -75,17 +105,24 @@ class Tracker:
         self.bpm: int | None = None
         self.last_sound = -float("inf")
 
-    def push(self, data: bytes) -> dict:
+    def push(self, data: bytes) -> TrackingState:
+        """Advance tracking by one mono little-endian Float32 hop frame.
+
+        Returns the active 0-based printed measure index and current quarter-note
+        BPM estimate (or None while silent or still warming up).
+        """
         if len(data) != self.hop * 4:
             raise ValueError("Unerwartete Länge des Audioframes.")
         frame = np.frombuffer(data, dtype="<f4")
         if not np.isfinite(frame).all():
             raise ValueError("Ungültige Audiodaten.")
+        # Derive elapsed time strictly from counted audio samples, not wall clock arrival.
         seconds = self.frames * self.hop / self.rate
         self.frames += 1
         window = np.concatenate((self.previous, frame))
         self.previous = frame
         if np.max(np.abs(window)) < 0.001:
+            # Drop the BPM readout after 1.2s of silence while keeping the measure marker in place.
             if seconds - self.last_sound > 1.2:
                 self.bpm = None
                 self.tempo.points.clear()

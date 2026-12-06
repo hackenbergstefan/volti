@@ -1,20 +1,21 @@
-import tempfile
-import unittest
+"""Pytest suite covering library persistence, live measure/tempo tracking, and repeats."""
+
 from pathlib import Path
 from statistics import median
 from xml.etree import ElementTree as ET
 
-import numpy as np
 import partitura
+import pytest
 
 from volti.library import Library
 from volti.tracking import Tracker
 
 
-def study(repeat=False):
+def study(repeat: bool = False) -> bytes:
+    """Build a minimal 6-measure two-staff piano MusicXML score for testing."""
     measures = []
     for i, pitches in enumerate(("CEGD", "FACF", "GBDG", "ACEA", "DFAD", "EGCE")):
-        def note(pitch, octave, staff, duration):
+        def note(pitch: str, octave: int, staff: int, duration: int) -> str:
             return (f"<note><pitch><step>{pitch}</step><octave>{octave}</octave></pitch>"
                     f"<duration>{duration}</duration><voice>{staff}</voice>"
                     f"<type>{'whole' if duration == 4 else 'quarter'}</type><staff>{staff}</staff></note>")
@@ -31,54 +32,68 @@ def study(repeat=False):
       <part id="P1">""" + "".join(measures) + "</part></score-partwise>").encode()
 
 
-class VoltiTests(unittest.TestCase):
-    def test_persistent_library(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "library.sqlite"
-            library = Library(path)
-            default, = library.list()
-            self.assertEqual(default["title"], "Praeludium in C-Dur, BWV 846")
-            self.assertEqual(default["composer"], "Johann Sebastian Bach")
-            score = ET.fromstring(library.xml(default["id"]))
-            self.assertEqual(len(score.findall("part/measure")), 35)
-            key = library.add("studie.xml", study())
-            reopened = Library(path)
-            self.assertEqual(reopened.list(), [{"id": key, "title": "Kleine Klangstudie",
-                                                "composer": "", "filename": "studie.xml"}, default])
-            self.assertIn(b"<staves>2</staves>", reopened.xml(key))
-            with self.assertRaises(ValueError):
-                reopened.add("other.xml", b"<test/>")
-            self.assertEqual(len(reopened.list()), 2)
+def test_persistent_library(tmp_path: Path) -> None:
+    """Verify default Bach seeding, score persistence across restarts, and validation."""
+    path = tmp_path / "library.sqlite"
+    library = Library(path)
+    (default,) = library.list()
+    assert default["title"] == "Praeludium in C-Dur, BWV 846"
+    assert default["composer"] == "Johann Sebastian Bach"
 
-    def test_live_quarter_bpm_and_bars(self):
-        rate = 44100
-        tracker = Tracker(study(), rate)
-        # Independent performance tempo, not the reference used by Matchmaker.
-        audio = partitura.save_wav_fluidsynth(tracker.mm.score_part, bpm=90, samplerate=rate)
-        states, estimates = [], []
-        correct = 0
-        hops = 0
-        for i in range(0, len(audio) - tracker.hop, tracker.hop):
-            segment = audio[i:i + tracker.hop].astype("<f4").tobytes()
-            state = tracker.push(segment)
-            states.append(state["measure"])
-            expected = min(5, int(i / rate * 90 / 60 / 4))
-            correct += state["measure"] == expected
-            hops += 1
-            if state["bpm"] is not None:
-                estimates.append(state["bpm"])
-        self.assertEqual(sorted(set(states)), list(range(6)))
-        self.assertGreater(correct / hops, 0.9)
-        self.assertAlmostEqual(median(estimates), 90, delta=5)
-        for _ in range(48):
-            paused = tracker.push(bytes(tracker.hop * 4))
-        self.assertIsNone(paused["bpm"])
-        self.assertEqual(paused["measure"], 5)
+    default_xml = library.xml(default["id"])
+    assert default_xml is not None
+    score = ET.fromstring(default_xml)
+    assert len(score.findall("part/measure")) == 35
 
-    def test_unfolded_measures_point_to_printed_bars(self):
-        tracker = Tracker(study(repeat=True), 44100)
-        self.assertEqual(tracker.indices, [0, 1, 0, 1, 2, 3, 4, 5])
+    key = library.add("studie.xml", study())
+    reopened = Library(path)
+    assert reopened.list() == [
+        {"id": key, "title": "Kleine Klangstudie", "composer": "", "filename": "studie.xml"},
+        default,
+    ]
+    stored_xml = reopened.xml(key)
+    assert stored_xml is not None
+    assert b"<staves>2</staves>" in stored_xml
+
+    with pytest.raises(ValueError):
+        reopened.add("other.xml", b"<test/>")
+    assert len(reopened.list()) == 2
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_live_quarter_bpm_and_bars() -> None:
+    """Verify live measure detection, quarter-note BPM estimation, and silence reset."""
+    rate = 44100
+    tracker = Tracker(study(), rate)
+    # Synthesize at an independent performance tempo, not Matchmaker's reference tempo.
+    audio = partitura.save_wav_fluidsynth(tracker.mm.score_part, bpm=90, samplerate=rate)
+    states: list[int] = []
+    estimates: list[int] = []
+    correct = 0
+    hops = 0
+
+    for i in range(0, len(audio) - tracker.hop, tracker.hop):
+        segment = audio[i:i + tracker.hop].astype("<f4").tobytes()
+        state = tracker.push(segment)
+        states.append(state["measure"])
+        expected = min(5, int(i / rate * 90 / 60 / 4))
+        correct += state["measure"] == expected
+        hops += 1
+        if state["bpm"] is not None:
+            estimates.append(state["bpm"])
+
+    assert sorted(set(states)) == list(range(6))
+    assert correct / hops > 0.9
+    assert median(estimates) == pytest.approx(90, abs=5)
+
+    # Sustained silence (> 1.2s) clears BPM while preserving the last tracked measure.
+    paused = tracker.push(bytes(tracker.hop * 4))
+    for _ in range(47):
+        paused = tracker.push(bytes(tracker.hop * 4))
+    assert paused["bpm"] is None
+    assert paused["measure"] == 5
+
+
+def test_unfolded_measures_point_to_printed_bars() -> None:
+    """Verify unfolded repeat measures map back to their 0-based printed bar indices."""
+    tracker = Tracker(study(repeat=True), 44100)
+    assert tracker.indices == [0, 1, 0, 1, 2, 3, 4, 5]
