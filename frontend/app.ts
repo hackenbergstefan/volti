@@ -22,13 +22,28 @@ interface LiveSession {
 }
 
 type LiveMessage =
-  | { ready: true; hop: number }
+  | { ready: true; hop: number; measure?: number }
   | { error: string }
   | { measure: number; bpm: number | null };
+
+interface FullscreenElement extends HTMLElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+interface FullscreenDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+}
 
 const MAX_SCORE_BYTES = 8 * 1024 * 1024;
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 1.8;
+// Begin scrolling once the active measure passes the upper half of the readable area,
+// gliding it smoothly into the upper reading zone instead of waiting for the bottom edge.
+const SCROLL_TRIGGER_RATIO = 0.45;
+const SCROLL_TARGET_RATIO = 0.12;
+const SCROLL_MIN_DURATION_MS = 1200;
+const SCROLL_MAX_DURATION_MS = 2600;
+const SCROLL_MS_PER_PIXEL = 6;
 
 /** Look up a required DOM element by ID so downstream code stays non-null. */
 function getElement<T extends HTMLElement>(id: string): T {
@@ -57,6 +72,7 @@ const smallerButton = getElement<HTMLButtonElement>("smaller");
 const largerButton = getElement<HTMLButtonElement>("larger");
 const zoomOutput = getElement<HTMLOutputElement>("zoom");
 const bpmEl = getElement<HTMLElement>("bpm");
+const pickMeasureButton = getElement<HTMLButtonElement>("pick-measure");
 const listenButton = getElement<HTMLButtonElement>("listen");
 const statusEl = getElement<HTMLElement>("status");
 const paperEl = getElement<HTMLElement>("paper");
@@ -69,8 +85,13 @@ let selected: ScoreSummary | null = null;
 let live: LiveSession | null = null;
 let current: number | null = null;
 let groups = new Map<string, Element[]>();
+let measureIdToIndex = new Map<string, number>();
+let pickingMeasure = false;
+let statusBeforePicking = "";
 /** Monotonic token used to discard stale async score loads after navigation. */
 let viewGeneration = 0;
+let scrollAnimationId: number | null = null;
+let scrollTargetY: number | null = null;
 
 // Migrate persisted zoom from the legacy "scrolly.zoom" key when present.
 const storedZoom = localStorage.getItem("volti.zoom") ?? localStorage.getItem("scrolly.zoom");
@@ -153,11 +174,205 @@ fileInput.onchange = async () => {
   }
 };
 
+/** Cancel any active automatic scroll glide. */
+function cancelScroll(): void {
+  if (scrollAnimationId !== null) {
+    cancelAnimationFrame(scrollAnimationId);
+    scrollAnimationId = null;
+  }
+  scrollTargetY = null;
+}
+
+/**
+ * Glide the page smoothly to ``targetY`` over a calm, distance-scaled duration.
+ * Uses cubic ease-in-out and respects ``prefers-reduced-motion``.
+ */
+function scrollToSlowly(targetY: number, immediate = false): void {
+  const maxScrollY = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+  const clampedTarget = Math.max(0, Math.min(maxScrollY, targetY));
+  const startY = window.scrollY;
+  const distance = clampedTarget - startY;
+
+  if (Math.abs(distance) < 4) return;
+  if (immediate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    cancelScroll();
+    window.scrollTo(0, clampedTarget);
+    return;
+  }
+  // Keep an ongoing glide uninterrupted when subsequent measures resolve to the same system.
+  if (
+    scrollAnimationId !== null &&
+    scrollTargetY !== null &&
+    Math.abs(clampedTarget - scrollTargetY) < 8
+  ) {
+    return;
+  }
+
+  cancelScroll();
+  scrollTargetY = clampedTarget;
+  const duration = Math.min(
+    SCROLL_MAX_DURATION_MS,
+    Math.max(SCROLL_MIN_DURATION_MS, Math.abs(distance) * SCROLL_MS_PER_PIXEL),
+  );
+  const startTime = performance.now();
+
+  const step = (now: number): void => {
+    const progress = Math.min(1, (now - startTime) / duration);
+    const eased =
+      progress < 0.5
+        ? 4 * progress * progress * progress
+        : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+    window.scrollTo(0, startY + distance * eased);
+    if (progress < 1) {
+      scrollAnimationId = requestAnimationFrame(step);
+    } else {
+      scrollAnimationId = null;
+      scrollTargetY = null;
+    }
+  };
+  scrollAnimationId = requestAnimationFrame(step);
+}
+
+// Stop automatic scrolling immediately if the pianist scrolls manually.
+addEventListener("wheel", cancelScroll, { passive: true });
+addEventListener("touchstart", cancelScroll, { passive: true });
+
+/**
+ * Request fullscreen mode. Most browsers block fullscreen without a user
+ * gesture, so startup attempts are paired with a one-time click/key fallback.
+ */
+function enterFullscreen(): Promise<boolean> {
+  const doc = document as FullscreenDocument;
+  if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+    return Promise.resolve(true);
+  }
+  const root = document.documentElement as FullscreenElement;
+  const requestFs = root.requestFullscreen ?? root.webkitRequestFullscreen;
+  if (!requestFs) {
+    return Promise.resolve(false);
+  }
+  try {
+    const result = requestFs.call(root);
+    if (result && typeof result.then === "function") {
+      return result.then(
+        () => true,
+        () => false,
+      );
+    }
+    return Promise.resolve(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+function setupAutoFullscreen(): void {
+  let armed = false;
+  const onFirstGesture = (): void => {
+    if (!armed) return;
+    armed = false;
+    removeEventListener("click", onFirstGesture, true);
+    removeEventListener("keydown", onFirstGesture, true);
+    void enterFullscreen();
+  };
+
+  void enterFullscreen().then(entered => {
+    if (entered) return;
+    armed = true;
+    addEventListener("click", onFirstGesture, { capture: true, passive: true });
+    addEventListener("keydown", onFirstGesture, { capture: true, passive: true });
+  });
+}
+
+/** Return the printed measure label for a 0-based MeasureList index. */
+function measureLabel(index: number): string {
+  const measure = renderer?.GraphicSheet.MeasureList[index]?.find(
+    (entry): entry is OsmdGraphicMeasure => Boolean(entry),
+  );
+  return String(measure ? measure.MeasureNumber : index + 1);
+}
+
+/** Toggle interactive measure selection mode ("Takt wählen"). */
+function setPickingMeasure(active: boolean, restoreStatus = false): void {
+  if (pickingMeasure === active) return;
+  pickingMeasure = active;
+  pickMeasureButton.setAttribute("aria-pressed", String(active));
+  paperEl.classList.toggle("picking", active);
+  if (active) {
+    statusBeforePicking = statusEl.textContent ?? "";
+    statusEl.textContent = "Tippe auf einen beliebigen Takt, um den Cursor dorthin zu setzen.";
+  } else if (restoreStatus && statusBeforePicking) {
+    statusEl.textContent = statusBeforePicking;
+  }
+}
+
+/**
+ * Resolve a click/tap coordinate inside the rendered score to a 0-based measure
+ * index, covering both direct SVG hits and whitespace between grand staves.
+ */
+function findMeasureAtPoint(
+  target: EventTarget | null,
+  clientX: number,
+  clientY: number,
+): number | null {
+  if (!renderer) return null;
+  if (target instanceof Element) {
+    const direct = target.closest("g.vf-measure");
+    if (direct) {
+      const idx = measureIdToIndex.get(direct.id);
+      if (idx !== undefined) return idx;
+    }
+  }
+
+  let bestIndex: number | null = null;
+  let bestDistance = Infinity;
+  const measureList = renderer.GraphicSheet.MeasureList;
+  for (let i = 0; i < measureList.length; i++) {
+    const measure = measureList[i]?.find((entry): entry is OsmdGraphicMeasure => Boolean(entry));
+    const nodes = measure ? groups.get(String(measure.MeasureNumber)) : undefined;
+    if (!nodes?.length) continue;
+
+    const boxes = nodes.map(node => node.getBoundingClientRect());
+    const left = Math.min(...boxes.map(box => box.left));
+    const right = Math.max(...boxes.map(box => box.right));
+    const top = Math.min(...boxes.map(box => box.top));
+    const bottom = Math.max(...boxes.map(box => box.bottom));
+
+    if (clientX >= left && clientX <= right && clientY >= top - 12 && clientY <= bottom + 12) {
+      return i;
+    }
+    // Fall back to the closest measure on the same vertical system within a small tap margin.
+    if (clientY >= top - 24 && clientY <= bottom + 24) {
+      const dx = clientX < left ? left - clientX : clientX > right ? clientX - right : 0;
+      if (dx < bestDistance) {
+        bestDistance = dx;
+        bestIndex = i;
+      }
+    }
+  }
+  return bestDistance <= 40 ? bestIndex : null;
+}
+
+/** Place the cursor on ``index`` and synchronize an active live tracking session. */
+function selectMeasure(index: number): void {
+  setPickingMeasure(false);
+  cancelScroll();
+  current = index;
+  placeMarker(false);
+  const label = measureLabel(index);
+  if (live?.ws && live.ws.readyState === WebSocket.OPEN) {
+    bpmEl.textContent = "—";
+    live.ws.send(JSON.stringify({ seek: index }));
+    statusEl.textContent = `Mikrofon aktiv · Ab Takt ${label} mitlesen.`;
+  } else {
+    statusEl.textContent = `Cursor auf Takt ${label} gesetzt. Zum Mitlesen auf „Mithören“ tippen.`;
+  }
+}
+
 /**
  * Position the green marker bar below the active measure across both staves.
- * Optionally scrolls the viewport when the measure approaches the top or bottom.
+ * Optionally starts an early, gentle scroll before the active system nears the bottom.
  */
-function placeMarker(scroll: boolean): void {
+function placeMarker(scroll: boolean, immediateScroll = false): void {
   if (!renderer || current === null) {
     markerEl.hidden = true;
     return;
@@ -184,13 +399,21 @@ function placeMarker(scroll: boolean): void {
   });
   markerEl.hidden = false;
 
-  const top = Math.min(...boxes.map(box => box.top));
-  const toolbarBottom = toolbarEl.getBoundingClientRect().bottom;
-  if (scroll && (top < toolbarBottom || bottom + 15 > innerHeight * 0.88)) {
-    window.scrollBy({
-      top: top - toolbarBottom - 20,
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
-    });
+  if (scroll) {
+    const top = Math.min(...boxes.map(box => box.top));
+    const toolbarBottom = toolbarEl.getBoundingClientRect().bottom;
+    const availableHeight = Math.max(1, innerHeight - toolbarBottom);
+    const desiredTop = toolbarBottom + Math.min(48, availableHeight * SCROLL_TARGET_RATIO);
+    const triggerBottom = toolbarBottom + availableHeight * SCROLL_TRIGGER_RATIO;
+    const docTop = window.scrollY + top;
+    const docBottom = window.scrollY + bottom;
+    // Compare against the planned resting scroll position so mid-glide updates do not re-trigger.
+    const effectiveScrollY = scrollTargetY ?? window.scrollY;
+    const projectedTop = docTop - effectiveScrollY;
+    const projectedBottom = docBottom - effectiveScrollY;
+    if (projectedTop < toolbarBottom + 16 || projectedBottom > triggerBottom) {
+      scrollToSlowly(docTop - desiredTop, immediateScroll);
+    }
   }
 }
 
@@ -209,10 +432,47 @@ function render(): void {
       groups.set(node.id, [node]);
     }
   }
+  // Map VexFlow measure IDs back to 0-based printed MeasureList indices for click selection.
+  measureIdToIndex = new Map();
+  const measureList = renderer.GraphicSheet.MeasureList;
+  for (let i = 0; i < measureList.length; i++) {
+    const measure = measureList[i]?.find((entry): entry is OsmdGraphicMeasure => Boolean(entry));
+    if (measure) {
+      const key = String(measure.MeasureNumber);
+      if (!measureIdToIndex.has(key)) {
+        measureIdToIndex.set(key, i);
+      }
+    }
+  }
   zoomOutput.value = `${Math.round(100 * zoom)} %`;
   smallerButton.disabled = zoom <= MIN_ZOOM;
   largerButton.disabled = zoom >= MAX_ZOOM;
-  placeMarker(true);
+  placeMarker(true, true);
+}
+
+pickMeasureButton.onclick = () => {
+  if (!renderer) return;
+  setPickingMeasure(!pickingMeasure, true);
+};
+
+paperEl.addEventListener("click", event => {
+  if (!pickingMeasure) return;
+  const index = findMeasureAtPoint(event.target, event.clientX, event.clientY);
+  if (index !== null) {
+    selectMeasure(index);
+  }
+});
+
+addEventListener("keydown", event => {
+  if (event.key === "Escape" && pickingMeasure) {
+    setPickingMeasure(false, true);
+  }
+});
+
+for (const eventName of ["fullscreenchange", "webkitfullscreenchange"] as const) {
+  document.addEventListener(eventName, () => {
+    if (renderer) render();
+  });
 }
 
 for (const [button, delta] of [
@@ -239,11 +499,13 @@ addEventListener("resize", () => {
 /** Load a score's MusicXML from the server and render it in the reader view. */
 async function openScore(score: ScoreSummary): Promise<void> {
   const generation = ++viewGeneration;
+  setPickingMeasure(false);
   selected = score;
   libraryView.hidden = true;
   readerView.hidden = false;
   titleEl.textContent = score.title;
   statusEl.textContent = "Noten werden gesetzt …";
+  pickMeasureButton.disabled = true;
   listenButton.disabled = true;
   try {
     const xml = await (await request(`/api/scores/${score.id}`)).text();
@@ -259,8 +521,10 @@ async function openScore(score: ScoreSummary): Promise<void> {
     if (generation !== viewGeneration) return;
     renderer = osmd;
     render();
+    pickMeasureButton.disabled = false;
     listenButton.disabled = false;
-    statusEl.textContent = "Bereit. Zum Mitlesen am Stückanfang beginnen.";
+    statusEl.textContent = "Bereit. Zum Mitlesen am Stückanfang beginnen oder einen Takt wählen.";
+    cancelScroll();
     window.scrollTo(0, 0);
   } catch (err) {
     if (generation === viewGeneration) {
@@ -271,6 +535,8 @@ async function openScore(score: ScoreSummary): Promise<void> {
 
 /** Tear down microphone capture and WebSocket streaming, resetting reader state. */
 function stop(message = "Angehalten."): void {
+  cancelScroll();
+  setPickingMeasure(false);
   const session = live;
   live = null;
   if (session) {
@@ -294,6 +560,8 @@ backButton.onclick = () => {
   renderer = null;
   selected = null;
   groups.clear();
+  measureIdToIndex.clear();
+  pickMeasureButton.disabled = true;
   notationEl.replaceChildren();
   readerView.hidden = true;
   libraryView.hidden = false;
@@ -344,7 +612,11 @@ listenButton.onclick = async () => {
     await session.ctx.audioWorklet.addModule("/dist/microphone.js");
     if (live !== session) return;
 
-    const url = new URL(`/ws/live/${selected.id}?rate=${session.ctx.sampleRate}`, location.href);
+    const startMeasure = current ?? 0;
+    const url = new URL(
+      `/ws/live/${selected.id}?rate=${session.ctx.sampleRate}&start=${startMeasure}`,
+      location.href,
+    );
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url);
     session.ws = ws;
@@ -385,7 +657,15 @@ listenButton.onclick = async () => {
           source.connect(node);
           // Connecting to destination keeps the worklet active; PianoFrames outputs silence.
           node.connect(ctx.destination);
-          statusEl.textContent = "Mikrofon aktiv · Spiele ab dem ersten Takt.";
+          if (msg.measure !== undefined) {
+            current = msg.measure;
+            placeMarker(true);
+          }
+          const activeMeasure = current ?? startMeasure;
+          statusEl.textContent =
+            activeMeasure > 0
+              ? `Mikrofon aktiv · Spiele ab Takt ${measureLabel(activeMeasure)}.`
+              : "Mikrofon aktiv · Spiele ab dem ersten Takt.";
         } else {
           bpmEl.textContent = msg.bpm === null ? "—" : String(msg.bpm);
           if (current !== msg.measure) {
@@ -404,6 +684,7 @@ listenButton.onclick = async () => {
   }
 };
 
+setupAutoFullscreen();
 loadLibrary().catch(err => {
   libraryStatus.textContent = `Bibliothek nicht erreichbar: ${errorMessage(err)}`;
 });

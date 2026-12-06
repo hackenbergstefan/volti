@@ -36,13 +36,14 @@ The library is shared and has no login. Use it on a trusted network or behind an
 ## Play a score
 
 1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Scores persist in the `library` Compose volume.
-2. Open a score and use **− / +** to resize the notation. The tablet remembers your zoom level.
-3. Tap **Mithören** (listen), allow microphone access and wait for **Mikrofon aktiv**. Play from the beginning. A green bar below the staves marks the current measure without covering the notes. Tap **Stopp** to stop streaming.
-4. The BPM display estimates **quarter notes per minute** from changes in score position and elapsed audio sample time, not the tempo printed in the score. A dash (`—`) means there is no estimate yet, or the input has gone quiet.
+2. Open a score and use **− / +** to resize the notation. The app enters fullscreen automatically on start (or on the first tap/keypress when the browser requires a user gesture) and remembers your zoom level.
+3. Optionally tap **Takt wählen** and click any measure to place the green marker bar there before or during live tracking.
+4. Tap **Mithören** (listen), allow microphone access and wait for **Mikrofon aktiv**. Play from the beginning or from the selected measure. A green bar below the staves marks the current measure without covering the notes. Tap **Stopp** to stop streaming.
+5. The BPM display estimates **quarter notes per minute** from changes in score position and elapsed audio sample time, not the tempo printed in the score. A dash (`—`) means there is no estimate yet, or the input has gone quiet.
 
 The [built-in Bach score](examples/JohannSebastianBach_PraeludiumInCDur_BWV846_1.xml) is based on Breitkopf & Härtel's 1866 edition (Plate B.W. XIV) and comes from [OpenSheetMusicDisplay's test data](https://github.com/opensheetmusicdisplay/opensheetmusicdisplay/blob/develop/test/data/JohannSebastianBach_PraeludiumInCDur_BWV846_1.xml).
 
-Pedaling, background noise or skipped measures can affect tracking. Repeats follow the playback order inferred from the score; the tracker does not support starting at an arbitrary measure.
+Pedaling, background noise or skipped measures can affect tracking. Repeats follow the playback order inferred from the score.
 
 ## Development and tests
 
@@ -60,7 +61,7 @@ The simplest way to run the pytest suite is in the app image, which includes Flu
 
 ```sh
 docker compose build
-docker compose run --rm --no-deps -v "$PWD/tests:/tests:ro" scrolly uv run --locked pytest /tests
+docker compose run --rm --no-deps -v "$PWD/tests:/app/tests:ro" scrolly uv run --locked pytest
 ```
 
 On a machine with the same native dependencies and a working Partitura soundfont, run `uv run --locked pytest` instead. The tests cover library persistence, repeated measures, and measure and tempo detection using synthesized two-handed piano audio.

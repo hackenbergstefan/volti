@@ -5,6 +5,7 @@ never persisted to disk.
 """
 
 import asyncio
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -67,22 +68,41 @@ def score(request: Request, score_id: str) -> Response:
 
 
 @app.websocket("/ws/live/{score_id}")
-async def follow(ws: WebSocket, score_id: str, rate: int) -> None:
-    """Stream binary microphone PCM frames and emit measure/BPM tracking updates."""
+async def follow(ws: WebSocket, score_id: str, rate: int, start: int = 0) -> None:
+    """Stream binary microphone PCM frames and emit measure/BPM tracking updates.
+
+    Accepts an optional 0-based ``start`` measure query parameter and JSON text
+    control messages of the form ``{"seek": <measure_index>}`` to reposition
+    the follower mid-session.
+    """
     await ws.accept()
     try:
         if not 16000 <= rate <= 96000:
             raise ValueError("Die Abtastrate des Mikrofons wird nicht unterstützt.")
+        if start < 0:
+            raise ValueError("Ungültige Startposition.")
         xml = await asyncio.to_thread(ws.app.state.library.xml, score_id)
         if xml is None:
             raise ValueError("Partitur nicht gefunden.")
-        tracker = await asyncio.to_thread(Tracker, xml, rate)
-        await ws.send_json({"ready": True, "hop": tracker.hop})
-        last: TrackingState | None = None
+        tracker = await asyncio.to_thread(Tracker, xml, rate, start)
+        await ws.send_json({"ready": True, "hop": tracker.hop, "measure": tracker.index})
+        last: TrackingState | None = {"measure": tracker.index, "bpm": tracker.bpm}
         while True:
             message = await ws.receive()
             if message["type"] == "websocket.disconnect":
                 return
+            if isinstance(message.get("text"), str):
+                try:
+                    payload = json.loads(message["text"])
+                except json.JSONDecodeError as exc:
+                    raise ValueError("Ungültige Steuernachricht.") from exc
+                seek = payload.get("seek") if isinstance(payload, dict) else None
+                if not isinstance(seek, int) or isinstance(seek, bool):
+                    raise ValueError("Ungültige Taktposition.")
+                state = await asyncio.to_thread(tracker.seek, seek)
+                await ws.send_json(state)
+                last = state
+                continue
             if not isinstance(message.get("bytes"), bytes):
                 raise ValueError("Es werden binäre Mikrofonframes erwartet.")
             state = await asyncio.to_thread(tracker.push, message["bytes"])

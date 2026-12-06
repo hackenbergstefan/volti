@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 from matchmaker import Matchmaker
+from matchmaker.dp import OnlineTimeWarpingArztFrame
 from partitura.score import Measure
 
 
@@ -75,8 +76,8 @@ class BrowserInput:
 class Tracker:
     """Online score follower mapping incoming PCM audio hops to printed measures and BPM."""
 
-    def __init__(self, xml: bytes, rate: int):
-        """Prepare a Matchmaker follower for ``xml`` at the browser's microphone ``rate``."""
+    def __init__(self, xml: bytes, rate: int, start: int = 0):
+        """Prepare a Matchmaker follower for ``xml`` at ``rate``, optionally starting at ``start``."""
         self.rate = rate
         # Process ~30 hops per second (~33 ms latency) with a 2-hop overlapping window.
         self.hop = round(rate / 30)
@@ -96,14 +97,52 @@ class Tracker:
             self.mm = Matchmaker(score_file=score.name, input_type="audio", method="arzt",
                                  stream=BrowserInput(), kwargs={"sample_rate": rate, "hop_length": self.hop})
         part = self.mm.score_part
+        self.to_beat = part.beat_map
         self.to_quarter = part.quarter_map
         self.to_tick = part.inv_beat_map
         measures = list(part.iter_all(Measure))
         self.starts = [m.start.t for m in measures]
         self.indices = [int(m.name) - 1 for m in measures]
+        # Keep the full reference feature arrays so seek() can slice and rebuild
+        # only the lightweight OLTW follower without re-synthesizing the score.
+        self._full_features = self.mm.reference_features
+        self._full_score_positions = self.mm.score_positions
+        self._full_ref_frame_to_beat = self.mm.ref_frame_to_beat()
         self.index = self.indices[0]
         self.bpm: int | None = None
         self.last_sound = -float("inf")
+        if start != 0:
+            self.seek(start)
+
+    def seek(self, measure_index: int) -> TrackingState:
+        """Reposition the score follower to the beginning of a 0-based printed measure."""
+        if measure_index not in self.indices:
+            raise ValueError("Der ausgewählte Takt existiert nicht in der Partitur.")
+        unfolded_idx = self.indices.index(measure_index)
+        start_beat = float(self.to_beat(self.starts[unfolded_idx]))
+        max_frame = len(self._full_ref_frame_to_beat) - 1
+        start_frame = min(
+            int(np.searchsorted(self._full_ref_frame_to_beat, start_beat, side="left")),
+            max_frame,
+        )
+        max_pos = len(self._full_score_positions) - 1
+        pos_idx = min(
+            int(np.searchsorted(self._full_score_positions, start_beat, side="left")),
+            max_pos,
+        )
+        self.mm.score_follower = OnlineTimeWarpingArztFrame(
+            reference_features=self._full_features[start_frame:],
+            score_positions=self._full_score_positions[pos_idx:],
+            frame_rate=self.mm.frame_rate,
+            ref_frame_to_beat=self._full_ref_frame_to_beat[start_frame:],
+            queue=self.mm.stream.queue,
+        )
+        self.tempo = Tempo()
+        self.previous = np.zeros(self.hop, dtype=np.float32)
+        self.index = measure_index
+        self.bpm = None
+        self.last_sound = -float("inf")
+        return {"measure": self.index, "bpm": self.bpm}
 
     def push(self, data: bytes) -> TrackingState:
         """Advance tracking by one mono little-endian Float32 hop frame.

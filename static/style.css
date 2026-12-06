@@ -13,6 +13,7 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 .tools, .controls, #toolbar { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 #search { flex: 1; min-width: 12rem; padding: .6rem; border: 1px solid #bac7c0; border-radius: .55rem; }
 #upload, #listen { background: #165f50; color: white; }
+#pick-measure[aria-pressed="true"] { background: #dff2ec; border-color: #165f50; color: #0e4a3d; }
 #scores { list-style: none; padding: 0; }
 #scores li + li { margin-top: .5rem; }
 .card { display: block; width: 100%; text-align: left; padding: 1rem; }
@@ -24,5 +25,6 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 #zoom, .tempo { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tempo { margin: 0 .5em; }
 #paper { position: relative; padding: .3rem .4rem 2rem; }
+#paper.picking, #paper.picking g.vf-measure { cursor: pointer; }
 #marker { position: absolute; background: #008467; border-radius: 3px; height: 4px; pointer-events: none; }
 @media (max-width: 660px) { .controls { flex-basis: 100%; } }

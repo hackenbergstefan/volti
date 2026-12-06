@@ -97,3 +97,27 @@ def test_unfolded_measures_point_to_printed_bars() -> None:
     """Verify unfolded repeat measures map back to their 0-based printed bar indices."""
     tracker = Tracker(study(repeat=True), 44100)
     assert tracker.indices == [0, 1, 0, 1, 2, 3, 4, 5]
+
+
+def test_seek_tracks_from_arbitrary_measure() -> None:
+    """Verify seeking repositions the follower and tracks accurately from a mid-score bar."""
+    rate = 44100
+    tracker = Tracker(study(), rate, start=3)
+    assert tracker.index == 3
+
+    # Synthesize the full piece at 90 BPM, then feed only from measure 4 (0-based index 3) onward.
+    audio = partitura.save_wav_fluidsynth(tracker.mm.score_part, bpm=90, samplerate=rate)
+    start_sample = int(3 * 4 * 60 / 90 * rate)
+    tail = audio[start_sample:]
+    states: list[int] = []
+    for i in range(0, len(tail) - tracker.hop, tracker.hop):
+        state = tracker.push(tail[i:i + tracker.hop].astype("<f4").tobytes())
+        states.append(state["measure"])
+
+    assert sorted(set(states)) == [3, 4, 5]
+
+    # Seeking mid-session resets BPM and moves cleanly to another measure.
+    reset_state = tracker.seek(1)
+    assert reset_state == {"measure": 1, "bpm": None}
+    with pytest.raises(ValueError):
+        tracker.seek(99)
