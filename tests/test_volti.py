@@ -55,9 +55,15 @@ def test_persistent_library(tmp_path: Path) -> None:
     assert stored_xml is not None
     assert b"<staves>2</staves>" in stored_xml
 
+    assert reopened.delete("bach-bwv846") is False
+    assert reopened.delete("missing") is False
+    assert reopened.delete(key) is True
+    assert reopened.xml(key) is None
+    assert reopened.list() == [default]
+
     with pytest.raises(ValueError):
         reopened.add("other.xml", b"<test/>")
-    assert len(reopened.list()) == 2
+    assert len(reopened.list()) == 1
 
 
 def test_live_quarter_bpm_and_bars() -> None:

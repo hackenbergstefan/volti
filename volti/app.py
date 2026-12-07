@@ -69,6 +69,14 @@ async def upload(request: Request, filename: str) -> dict[str, str]:
     return {"id": score_id}
 
 
+@app.delete("/api/scores/{score_id}", status_code=204)
+def delete_score(request: Request, score_id: str) -> Response:
+    """Delete an uploaded score without allowing removal of the bundled score."""
+    if not request.app.state.library.delete(score_id):
+        raise HTTPException(404, "Partitur nicht gefunden.")
+    return Response(status_code=204)
+
+
 @app.get("/api/scores/{score_id}")
 def score(request: Request, score_id: str) -> Response:
     """Serve the stored MusicXML payload for a single score."""

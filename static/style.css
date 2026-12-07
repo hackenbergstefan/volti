@@ -16,7 +16,10 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 #pick-measure[aria-pressed="true"] { background: #dff2ec; border-color: #165f50; color: #0e4a3d; }
 #scores { list-style: none; padding: 0; }
 #scores li + li { margin-top: .5rem; }
+.score-item { display: flex; gap: .5rem; }
 .card { display: block; width: 100%; text-align: left; padding: 1rem; }
+.score-item .card { flex: 1; min-width: 0; }
+.delete-score { flex: 0 0 auto; color: #8d302a; }
 .card span { display: block; font-size: .88rem; color: #586963; overflow-wrap: anywhere; }
 #reader { background: white; min-height: 100vh; }
 #toolbar { position: sticky; top: 0; z-index: 2; background: #f4f6f2; border-bottom: 1px solid #d0d9d3; padding: .2rem .5rem; gap: .25rem .45rem; }

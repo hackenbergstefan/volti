@@ -35,8 +35,8 @@ The library is shared and has no login. Use it on a trusted network or behind an
 
 ## Play a score
 
-1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Scores persist in the `library` Compose volume.
-2. Open a score and use **− / +** to resize the notation. The app enters fullscreen automatically on start (or on the first tap/keypress when the browser requires a user gesture) and remembers your zoom level.
+1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Remove an uploaded score with **Löschen** and confirm the prompt; the built-in Bach score cannot be deleted. Scores persist in the `library` Compose volume.
+2. Open a score and use **− / +** to resize the notation. The app enters fullscreen when a score is opened and leaves it when returning to the library. Your zoom level is remembered.
 3. Optionally tap **Takt wählen** and click any measure to place the green marker bar there before or during live tracking.
 4. Tap **Mithören** (listen), allow microphone access and wait for **Mikrofon aktiv**. Play from the beginning or from the selected measure. A green bar below the staves marks the current measure without covering the notes. Tap **Stopp** to stop streaming.
 5. The BPM display estimates **quarter notes per minute** from changes in score position and elapsed audio sample time, not the tempo printed in the score. A dash (`—`) means there is no estimate yet, or the input has gone quiet.

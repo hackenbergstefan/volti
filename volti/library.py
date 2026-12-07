@@ -90,3 +90,13 @@ class Library:
             db.execute("INSERT INTO scores VALUES (?,?,?,?,?)", _score_row(score_id, filename, raw))
             db.commit()
         return score_id
+
+    def delete(self, score_id: str) -> bool:
+        """Delete an uploaded score, preserving the bundled default score."""
+        with closing(sqlite3.connect(self.path)) as db:
+            cursor = db.execute(
+                "DELETE FROM scores WHERE id=? AND id != ?",
+                (score_id, "bach-bwv846"),
+            )
+            db.commit()
+        return cursor.rowcount > 0

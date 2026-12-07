@@ -32,6 +32,7 @@ interface FullscreenElement extends HTMLElement {
 
 interface FullscreenDocument extends Document {
   webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
 }
 
 const MAX_SCORE_BYTES = 8 * 1024 * 1024;
@@ -129,7 +130,26 @@ function filter(): void {
       card.onclick = () => {
         void openScore(score);
       };
+      li.className = "score-item";
       li.append(card);
+      if (score.id !== "bach-bwv846") {
+        const deleteButton = document.createElement("button");
+        deleteButton.className = "delete-score";
+        deleteButton.textContent = "Löschen";
+        deleteButton.setAttribute("aria-label", `Partitur löschen: ${score.title}`);
+        deleteButton.onclick = async () => {
+          if (!window.confirm(`Möchtest du „${score.title}“ wirklich löschen?`)) return;
+          deleteButton.disabled = true;
+          try {
+            await request(`/api/scores/${score.id}`, { method: "DELETE" });
+            await loadLibrary();
+          } catch (err) {
+            libraryStatus.textContent = `Partitur konnte nicht gelöscht werden: ${errorMessage(err)}`;
+            deleteButton.disabled = false;
+          }
+        };
+        li.append(deleteButton);
+      }
       return li;
     }),
   );
@@ -234,10 +254,7 @@ function scrollToSlowly(targetY: number, immediate = false): void {
 addEventListener("wheel", cancelScroll, { passive: true });
 addEventListener("touchstart", cancelScroll, { passive: true });
 
-/**
- * Request fullscreen mode. Most browsers block fullscreen without a user
- * gesture, so startup attempts are paired with a one-time click/key fallback.
- */
+/** Request fullscreen mode when the browser supports it. */
 function enterFullscreen(): Promise<boolean> {
   const doc = document as FullscreenDocument;
   if (doc.fullscreenElement || doc.webkitFullscreenElement) {
@@ -262,22 +279,17 @@ function enterFullscreen(): Promise<boolean> {
   }
 }
 
-function setupAutoFullscreen(): void {
-  let armed = false;
-  const onFirstGesture = (): void => {
-    if (!armed) return;
-    armed = false;
-    removeEventListener("click", onFirstGesture, true);
-    removeEventListener("keydown", onFirstGesture, true);
-    void enterFullscreen();
-  };
-
-  void enterFullscreen().then(entered => {
-    if (entered) return;
-    armed = true;
-    addEventListener("click", onFirstGesture, { capture: true, passive: true });
-    addEventListener("keydown", onFirstGesture, { capture: true, passive: true });
-  });
+function leaveFullscreen(): void {
+  const doc = document as FullscreenDocument;
+  if (!doc.fullscreenElement && !doc.webkitFullscreenElement) return;
+  const exitFs = doc.exitFullscreen ?? doc.webkitExitFullscreen;
+  if (!exitFs) return;
+  try {
+    const result = exitFs.call(doc);
+    if (result && typeof result.then === "function") result.catch(() => {});
+  } catch {
+    // Fullscreen may no longer be available if the browser or user exited it.
+  }
 }
 
 /** Return the printed measure label for a 0-based MeasureList index. */
@@ -506,6 +518,7 @@ function prewarmScore(scoreId: string): void {
 
 /** Load a score's MusicXML from the server and render it in the reader view. */
 async function openScore(score: ScoreSummary): Promise<void> {
+  void enterFullscreen();
   const generation = ++viewGeneration;
   setPickingMeasure(false);
   selected = score;
@@ -564,6 +577,7 @@ function stop(message = "Angehalten."): void {
 }
 
 backButton.onclick = () => {
+  leaveFullscreen();
   ++viewGeneration;
   stop();
   renderer = null;
@@ -693,7 +707,6 @@ listenButton.onclick = async () => {
   }
 };
 
-setupAutoFullscreen();
 loadLibrary().catch(err => {
   libraryStatus.textContent = `Bibliothek nicht erreichbar: ${errorMessage(err)}`;
 });
