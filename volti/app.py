@@ -16,10 +16,18 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from .library import Library, ScoreSummary
-from .tracking import Tracker, TrackingState
+from .tracking import Tracker, TrackingState, prepare_score, warmup_tracker
 
 MAX_SCORE_BYTES = 8 * 1024 * 1024
 log = logging.getLogger("uvicorn.error")
+
+
+async def _run_warmup() -> None:
+    """Warm up librosa/Numba in the background without failing app startup on error."""
+    try:
+        await asyncio.to_thread(warmup_tracker)
+    except Exception:
+        log.exception("Hintergrund-Warmup fehlgeschlagen")
 
 
 @asynccontextmanager
@@ -27,7 +35,11 @@ async def lifespan(app: FastAPI):
     """Open the SQLite library in VOLTI_DATA (falling back to legacy SCROLLY_DATA)."""
     data_dir = os.environ.get("VOLTI_DATA", os.environ.get("SCROLLY_DATA", "/data"))
     app.state.library = Library(Path(data_dir) / "library.sqlite")
-    yield
+    warmup_task = asyncio.create_task(_run_warmup())
+    try:
+        yield
+    finally:
+        warmup_task.cancel()
 
 
 app = FastAPI(title="volti", lifespan=lifespan)
@@ -65,6 +77,21 @@ def score(request: Request, score_id: str) -> Response:
         raise HTTPException(404, "Partitur nicht gefunden.")
     # Force attachment disposition so browsers never execute uploaded XML as an active page.
     return Response(xml, media_type="application/xml", headers={"Content-Disposition": "attachment"})
+
+
+@app.post("/api/scores/{score_id}/prepare", status_code=204)
+async def prepare(request: Request, score_id: str, rate: int) -> Response:
+    """Pre-compute and cache tracking reference features for a score at ``rate``."""
+    if not 16000 <= rate <= 96000:
+        raise HTTPException(400, "Die Abtastrate des Mikrofons wird nicht unterstützt.")
+    xml = await asyncio.to_thread(request.app.state.library.xml, score_id)
+    if xml is None:
+        raise HTTPException(404, "Partitur nicht gefunden.")
+    try:
+        await asyncio.to_thread(prepare_score, xml, rate)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(status_code=204)
 
 
 @app.websocket("/ws/live/{score_id}")

@@ -92,6 +92,7 @@ let statusBeforePicking = "";
 let viewGeneration = 0;
 let scrollAnimationId: number | null = null;
 let scrollTargetY: number | null = null;
+let detectedSampleRate: number | null = null;
 
 // Migrate persisted zoom from the legacy "scrolly.zoom" key when present.
 const storedZoom = localStorage.getItem("volti.zoom") ?? localStorage.getItem("scrolly.zoom");
@@ -496,6 +497,27 @@ addEventListener("resize", () => {
   resizeTimer = window.setTimeout(render, 150);
 });
 
+/** Detect the browser's default AudioContext sample rate once for background score warmup. */
+function detectSampleRate(): number | null {
+  if (detectedSampleRate !== null) return detectedSampleRate;
+  if (typeof AudioContext === "undefined") return null;
+  try {
+    const ctx = new AudioContext();
+    detectedSampleRate = ctx.sampleRate;
+    ctx.close().catch(() => {});
+    return detectedSampleRate;
+  } catch {
+    return null;
+  }
+}
+
+/** Ask the server to precompute and cache tracking features while the user views the score. */
+function prewarmScore(scoreId: string): void {
+  const rate = detectSampleRate();
+  if (rate === null) return;
+  fetch(`/api/scores/${scoreId}/prepare?rate=${rate}`, { method: "POST" }).catch(() => {});
+}
+
 /** Load a score's MusicXML from the server and render it in the reader view. */
 async function openScore(score: ScoreSummary): Promise<void> {
   const generation = ++viewGeneration;
@@ -507,6 +529,7 @@ async function openScore(score: ScoreSummary): Promise<void> {
   statusEl.textContent = "Noten werden gesetzt …";
   pickMeasureButton.disabled = true;
   listenButton.disabled = true;
+  prewarmScore(score.id);
   try {
     const xml = await (await request(`/api/scores/${score.id}`)).text();
     if (generation !== viewGeneration) return;

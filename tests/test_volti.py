@@ -8,7 +8,7 @@ import partitura
 import pytest
 
 from volti.library import Library
-from volti.tracking import Tracker
+from volti.tracking import Tracker, prepare_score
 
 
 def study(repeat: bool = False) -> bytes:
@@ -121,3 +121,18 @@ def test_seek_tracks_from_arbitrary_measure() -> None:
     assert reset_state == {"measure": 1, "bpm": None}
     with pytest.raises(ValueError):
         tracker.seek(99)
+
+
+def test_prepared_score_cache_and_isolation() -> None:
+    """Verify prepare_score caches prepared features while trackers remain isolated."""
+    xml = study()
+    first = prepare_score(xml, 44100)
+    second = prepare_score(xml, 44100)
+    assert first is second
+    assert not first.ref_frame_to_beat.flags.writeable
+
+    t1 = Tracker(xml, 44100, start=0)
+    t2 = Tracker(xml, 44100, start=2)
+    assert t1.index == 0
+    assert t2.index == 2
+    assert t1.mm.score_follower is not t2.mm.score_follower
