@@ -35,8 +35,8 @@ The library is shared and has no login. Use it on a trusted network or behind an
 
 ## Play a score
 
-1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). Search by title, composer or filename. Remove an uploaded score with **Löschen** and confirm the prompt; the built-in Bach score cannot be deleted. Scores persist in the `library` Compose volume.
-2. Open a score and use **− / +** to resize the notation. The app enters fullscreen when a score is opened and leaves it when returning to the library. Your zoom level is remembered.
+1. In **Meine Partituren**, select Bach's **Praeludium in C-Dur, BWV 846**. It is already in the library; no upload is needed. To add your own scores, use **MusicXML hochladen** (uncompressed `.musicxml` or `.xml`, `score-partwise`, up to 8 MiB). The main menu lists composer and title in a table with a first-measure preview. The server engraves previews and full score pages on upload and stores them in SQLite, so opening a score does not require browser-side engraving. Search by title, composer or filename. Remove an uploaded score with **Löschen** and confirm the prompt; the built-in Bach score cannot be deleted. Scores persist in the `library` Compose volume.
+2. Open a score and use **− / +** to resize the notation. MusicXML `<harmony>` chord symbols are ignored when rendering. The app enters fullscreen when a score is opened and leaves it when returning to the library. Your zoom level is remembered.
 3. Optionally tap **Takt wählen** and click any measure to place the green marker bar there before or during live tracking.
 4. Tap **Mithören** (listen), allow microphone access and wait for **Mikrofon aktiv**. Play from the beginning or from the selected measure. A green bar below the staves marks the current measure without covering the notes. Tap **Stopp** to stop streaming.
 5. The BPM display estimates **quarter notes per minute** from changes in score position and elapsed audio sample time, not the tempo printed in the score. A dash (`—`) means there is no estimate yet, or the input has gone quiet.
@@ -63,6 +63,14 @@ The simplest way to run the pytest suite is in the app image, which includes Flu
 docker compose build
 docker compose run --rm --no-deps -v "$PWD/tests:/app/tests:ro" scrolly uv run --locked pytest
 ```
+
+After upgrading an existing installation, back up `library.sqlite`, then rebuild cached previews and score pages in its SQLite library with:
+
+```sh
+docker compose run --rm --no-deps scrolly python -m volti.backfill_renders
+```
+
+To regenerate assets after changing the engraving output, add `--force` to that command.
 
 On a machine with the same native dependencies and a working Partitura soundfont, run `uv run --locked pytest` instead. The tests cover library persistence, repeated measures, and measure and tempo detection using synthesized two-handed piano audio.
 

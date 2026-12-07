@@ -14,13 +14,17 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 #search { flex: 1; min-width: 12rem; padding: .6rem; border: 1px solid #bac7c0; border-radius: .55rem; }
 #upload, #listen { background: #165f50; color: white; }
 #pick-measure[aria-pressed="true"] { background: #dff2ec; border-color: #165f50; color: #0e4a3d; }
-#scores { list-style: none; padding: 0; }
-#scores li + li { margin-top: .5rem; }
-.score-item { display: flex; gap: .5rem; }
-.card { display: block; width: 100%; text-align: left; padding: 1rem; }
-.score-item .card { flex: 1; min-width: 0; }
-.delete-score { flex: 0 0 auto; color: #8d302a; }
-.card span { display: block; font-size: .88rem; color: #586963; overflow-wrap: anywhere; }
+#scores { width: 100%; border-collapse: collapse; text-align: left; }
+#scores th, #scores td { padding: .65rem .5rem; border-bottom: 1px solid #d0d9d3; }
+#scores th { color: #39715d; font-size: .82rem; }
+#scores th:first-child { width: 9rem; }
+#scores td { overflow-wrap: anywhere; }
+#scores td:last-child { text-align: right; }
+.score-preview { display: block; width: 120px; height: 76px; object-fit: contain; background: white; border: 1px solid #d0d9d3; border-radius: .35rem; }
+.preview-pending { color: #586963; font-size: .82rem; }
+.score-title { min-height: 44px; padding: .3rem; text-align: left; font-weight: 600; }
+.delete-score { color: #8d302a; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 #reader { background: white; min-height: 100vh; }
 #toolbar { position: sticky; top: 0; z-index: 2; background: #f4f6f2; border-bottom: 1px solid #d0d9d3; padding: .2rem .5rem; gap: .25rem .45rem; }
 #toolbar button { min-height: 32px; padding: .15rem .5rem; font-size: .85rem; border-radius: .4rem; }
@@ -31,6 +35,8 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 #zoom, .tempo { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .tempo { margin: 0 .25rem; }
 #paper { position: relative; padding: .3rem .4rem 50vh; }
-#paper.picking, #paper.picking g.vf-measure { cursor: pointer; }
+#paper.picking, #paper.picking [data-measure-index] { cursor: pointer; }
+#notation .score-page { width: 100%; margin: 0 auto 1rem; }
+#notation .score-page svg { display: block; width: 100%; height: auto; }
 #marker { position: absolute; background: #008467; border-radius: 3px; height: 4px; pointer-events: none; }
 @media (max-width: 660px) { .controls { flex-basis: 100%; } }

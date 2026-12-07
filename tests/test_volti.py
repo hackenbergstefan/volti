@@ -1,6 +1,8 @@
 """Pytest suite covering library persistence, live measure/tempo tracking, and repeats."""
 
 from pathlib import Path
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 from xml.etree import ElementTree as ET
 
@@ -11,10 +13,12 @@ from volti.library import Library
 from volti.tracking import Tempo, Tracker, prepare_score
 
 
-def study(repeat: bool = False) -> bytes:
-    """Build a minimal 6-measure two-staff piano MusicXML score for testing."""
+def study(repeat: bool = False, measure_count: int = 6) -> bytes:
+    """Build a two-staff piano MusicXML score for testing."""
     measures = []
-    for i, pitches in enumerate(("CEGD", "FACF", "GBDG", "ACEA", "DFAD", "EGCE")):
+    patterns = ("CEGD", "FACF", "GBDG", "ACEA", "DFAD", "EGCE")
+    for i in range(measure_count):
+        pitches = patterns[i % len(patterns)]
         def note(pitch: str, octave: int, staff: int, duration: int) -> str:
             return (f"<note><pitch><step>{pitch}</step><octave>{octave}</octave></pitch>"
                     f"<duration>{duration}</duration><voice>{staff}</voice>"
@@ -48,22 +52,118 @@ def test_persistent_library(tmp_path: Path) -> None:
     key = library.add("studie.xml", study())
     reopened = Library(path)
     assert reopened.list() == [
-        {"id": key, "title": "Kleine Klangstudie", "composer": "", "filename": "studie.xml"},
+        {
+            "id": key,
+            "title": "Kleine Klangstudie",
+            "composer": "",
+            "filename": "studie.xml",
+            "has_preview": True,
+            "has_rendering": True,
+        },
         default,
     ]
     stored_xml = reopened.xml(key)
     assert stored_xml is not None
     assert b"<staves>2</staves>" in stored_xml
+    preview = reopened.preview(key)
+    assert preview is not None
+    assert ET.fromstring(preview).tag.endswith("svg")
+    rendered = reopened.rendered(key)
+    assert rendered is not None
+    assert rendered["measure_labels"] == ["1", "2", "3", "4", "5", "6"]
+    pages = "".join(rendered["pages"])
+    assert all(f'data-measure-index="{index}"' in pages for index in range(6))
+    svg = ET.fromstring(rendered["pages"][0])
+    svg_id = svg.get("id")
+    style = next(node.text or "" for node in svg.iter() if node.tag.endswith("style"))
+    assert svg_id and f"#{svg_id} ellipse, #{svg_id} path" in style
+    assert reopened.backfill_renderings(force=True) == 2
 
     assert reopened.delete("bach-bwv846") is False
     assert reopened.delete("missing") is False
     assert reopened.delete(key) is True
     assert reopened.xml(key) is None
-    assert reopened.list() == [default]
+    assert reopened.list() == [{**default, "has_preview": True}]
 
     with pytest.raises(ValueError):
         reopened.add("other.xml", b"<test/>")
     assert len(reopened.list()) == 1
+
+
+def test_library_migrates_existing_scores_table(tmp_path: Path) -> None:
+    """Verify existing scores gain nullable render columns and can be backfilled."""
+    path = tmp_path / "library.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute("""CREATE TABLE scores (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, composer TEXT NOT NULL,
+            filename TEXT NOT NULL, xml BLOB NOT NULL)""")
+        db.execute(
+            "INSERT INTO scores VALUES (?,?,?,?,?)",
+            ("legacy", "Legacy", "", "legacy.xml", study()),
+        )
+
+    library = Library(path)
+
+    rows = library.list()
+    assert rows[0]["id"] == "bach-bwv846"
+    assert rows[0]["has_preview"] and rows[0]["has_rendering"]
+    assert rows[1] == {
+        "id": "legacy",
+        "title": "Legacy",
+        "composer": "",
+        "filename": "legacy.xml",
+        "has_preview": False,
+        "has_rendering": False,
+    }
+    assert library.backfill_renderings() == 1
+    assert library.preview("legacy") is not None
+    assert library.rendered("legacy") is not None
+
+
+def test_rendering_omits_instrument_labels_without_changing_stored_xml(tmp_path: Path) -> None:
+    """Verify repeated Piano/Pno labels are omitted from SVG while source MusicXML stays intact."""
+    xml = study().replace(
+        b"<part-name>Klavier</part-name>",
+        b"<part-name>Piano</part-name><part-abbreviation>Pno.</part-abbreviation>"
+        b"<score-instrument id=\"I1\"><instrument-name>Piano</instrument-name></score-instrument>",
+    )
+    library = Library(tmp_path / "library.sqlite")
+    score_id = library.add("piano.xml", xml)
+
+    stored_xml = library.xml(score_id)
+    preview = library.preview(score_id)
+    rendered = library.rendered(score_id)
+    assert stored_xml is not None and preview is not None and rendered is not None
+    assert b"<part-name>Piano</part-name>" in stored_xml
+    assert b"<part-abbreviation>Pno.</part-abbreviation>" in stored_xml
+    assert b"<instrument-name>Piano</instrument-name>" in stored_xml
+    assert "Piano" not in preview.decode()
+    assert "Pno." not in preview.decode()
+    pages = "".join(rendered["pages"])
+    assert "Piano" not in pages
+    assert "Pno." not in pages
+
+
+def test_zoom_reflows_and_caches_score_pages(tmp_path: Path) -> None:
+    """Verify a larger zoom reflows measures and stores the resulting page variant."""
+    library = Library(tmp_path / "library.sqlite")
+    score_id = library.add("long-study.xml", study(measure_count=30))
+
+    default = library.rendered(score_id)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        zoomed = executor.submit(library.rendered, score_id, 150).result()
+
+    assert default is not None and zoomed is not None
+    assert len(zoomed["pages"]) > len(default["pages"])
+    assert len(zoomed["measure_labels"]) == 30
+    zoomed_markup = "".join(zoomed["pages"])
+    assert all(f'data-measure-index="{index}"' in zoomed_markup for index in range(30))
+    with sqlite3.connect(library.path) as db:
+        assert db.execute(
+            "SELECT count(*) FROM score_renderings WHERE score_id=? AND zoom=150",
+            (score_id,),
+        ).fetchone()[0] == 1
+    assert library.rendered(score_id, 150) == zoomed
 
 
 def test_live_quarter_bpm_and_bars() -> None:

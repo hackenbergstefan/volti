@@ -8,6 +8,7 @@ dependencies = [
     "pymatchmaker==0.5.2",
     "torch",
     "uvicorn[standard]==0.37.0",
+    "verovio>=6.4.1",
 ]
 
 [tool.uv.sources]

@@ -16,6 +16,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from .library import Library, ScoreSummary
+from .rendering import MAX_ZOOM, MIN_ZOOM, RenderedScore
 from .tracking import Tracker, TrackingState, prepare_score, warmup_tracker
 
 MAX_SCORE_BYTES = 8 * 1024 * 1024
@@ -53,11 +54,10 @@ def scores(request: Request) -> list[ScoreSummary]:
 
 @app.post("/api/scores", status_code=201)
 async def upload(request: Request, filename: str) -> dict[str, str]:
-    """Stream, validate, and store an uploaded uncompressed MusicXML score."""
+    """Stream, validate, render, and store an uploaded MusicXML score."""
     if not filename.lower().endswith((".musicxml", ".xml")) or len(filename) > 255:
         raise HTTPException(400, "Bitte eine .musicxml- oder .xml-Datei auswählen.")
     data = bytearray()
-    # Enforce the 8 MiB ceiling incrementally while streaming chunks.
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_SCORE_BYTES:
             raise HTTPException(413, "Maximale Dateigröße: 8 MiB.")
@@ -67,6 +67,30 @@ async def upload(request: Request, filename: str) -> dict[str, str]:
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     return {"id": score_id}
+
+
+@app.get("/api/scores/{score_id}/preview")
+def score_preview(request: Request, score_id: str) -> Response:
+    """Serve the stored first-measure SVG preview for a score."""
+    image = request.app.state.library.preview(score_id)
+    if image is None:
+        raise HTTPException(404, "Vorschaubild nicht gefunden.")
+    return Response(
+        image,
+        media_type="image/svg+xml",
+        headers={"Content-Disposition": "inline", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/scores/{score_id}/rendered")
+def rendered_score(request: Request, score_id: str, zoom: int = 100) -> RenderedScore:
+    """Serve cached pages and measure labels for a rendered score."""
+    if not MIN_ZOOM <= zoom <= MAX_ZOOM:
+        raise HTTPException(400, "Die Notengröße wird nicht unterstützt.")
+    rendered = request.app.state.library.rendered(score_id, zoom)
+    if rendered is None:
+        raise HTTPException(404, "Das Notenbild wurde noch nicht gerendert.")
+    return rendered
 
 
 @app.delete("/api/scores/{score_id}", status_code=204)

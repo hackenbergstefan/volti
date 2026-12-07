@@ -1,7 +1,7 @@
 /**
  * Tablet UI controller for volti.
  *
- * Manages the MusicXML score library, OpenSheetMusicDisplay rendering,
+ * Manages the MusicXML score library, cached score rendering,
  * measure marker placement below both staves, and live microphone streaming
  * over WebSocket. User-facing text intentionally stays in German.
  */
@@ -11,6 +11,13 @@ interface ScoreSummary {
   title: string;
   composer: string;
   filename: string;
+  has_preview: boolean;
+  has_rendering: boolean;
+}
+
+interface RenderedScore {
+  pages: string[];
+  measure_labels: string[];
 }
 
 interface LiveSession {
@@ -61,7 +68,7 @@ const searchInput = getElement<HTMLInputElement>("search");
 const uploadButton = getElement<HTMLButtonElement>("upload");
 const fileInput = getElement<HTMLInputElement>("file");
 const libraryStatus = getElement<HTMLElement>("library-status");
-const scoresList = getElement<HTMLUListElement>("scores");
+const scoresList = getElement<HTMLTableSectionElement>("score-rows");
 const toolbarEl = getElement<HTMLElement>("toolbar");
 const backButton = getElement<HTMLButtonElement>("back");
 const titleEl = getElement<HTMLElement>("title");
@@ -77,16 +84,17 @@ const notationEl = getElement<HTMLElement>("notation");
 const markerEl = getElement<HTMLElement>("marker");
 
 let scores: ScoreSummary[] = [];
-let renderer: OsmdInstance | null = null;
+let renderedPages: HTMLDivElement[] = [];
+let measureLabels: string[] = [];
 let selected: ScoreSummary | null = null;
 let live: LiveSession | null = null;
 let current: number | null = null;
-let groups = new Map<string, Element[]>();
-let measureIdToIndex = new Map<string, number>();
+let groups = new Map<number, SVGGraphicsElement[]>();
 let pickingMeasure = false;
 let statusBeforePicking = "";
 /** Monotonic token used to discard stale async score loads after navigation. */
 let viewGeneration = 0;
+let renderGeneration = 0;
 let scrollAnimationId: number | null = null;
 let scrollTargetY: number | null = null;
 let detectedSampleRate: number | null = null;
@@ -119,19 +127,31 @@ function filter(): void {
   );
   scoresList.replaceChildren(
     ...matches.map(score => {
-      const li = document.createElement("li");
-      const card = document.createElement("button");
-      const name = document.createElement("strong");
-      const detail = document.createElement("span");
-      name.textContent = score.title;
-      detail.textContent = [score.composer, score.filename].filter(Boolean).join(" · ");
-      card.className = "card";
-      card.append(name, detail);
-      card.onclick = () => {
+      const row = document.createElement("tr");
+      const previewCell = document.createElement("td");
+      const composerCell = document.createElement("td");
+      const titleCell = document.createElement("td");
+      const actionsCell = document.createElement("td");
+      if (score.has_preview) {
+        const preview = document.createElement("img");
+        preview.className = "score-preview";
+        preview.src = `/api/scores/${encodeURIComponent(score.id)}/preview`;
+        preview.alt = `Erster Takt: ${score.title}`;
+        previewCell.append(preview);
+      } else {
+        previewCell.textContent = "Vorschau fehlt";
+        previewCell.className = "preview-pending";
+      }
+      composerCell.textContent = score.composer || "Unbekannt";
+      const title = document.createElement("button");
+      title.className = "score-title";
+      title.textContent = score.title;
+      title.disabled = !score.has_rendering;
+      title.title = score.has_rendering ? "" : "Das Notenbild ist noch nicht verfügbar.";
+      title.onclick = () => {
         void openScore(score);
       };
-      li.className = "score-item";
-      li.append(card);
+      titleCell.append(title);
       if (score.id !== "bach-bwv846") {
         const deleteButton = document.createElement("button");
         deleteButton.className = "delete-score";
@@ -148,9 +168,10 @@ function filter(): void {
             deleteButton.disabled = false;
           }
         };
-        li.append(deleteButton);
+        actionsCell.append(deleteButton);
       }
-      return li;
+      row.append(previewCell, composerCell, titleCell, actionsCell);
+      return row;
     }),
   );
   libraryStatus.textContent =
@@ -177,6 +198,7 @@ fileInput.onchange = async () => {
     if (file.size > MAX_SCORE_BYTES) {
       throw new Error("Maximale Dateigröße: 8 MiB.");
     }
+    libraryStatus.textContent = "Partitur wird auf dem Server gerendert …";
     await request(`/api/scores?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
       body: file,
@@ -292,12 +314,9 @@ function leaveFullscreen(): void {
   }
 }
 
-/** Return the printed measure label for a 0-based MeasureList index. */
+/** Return the printed measure label for a 0-based measure index. */
 function measureLabel(index: number): string {
-  const measure = renderer?.GraphicSheet.MeasureList[index]?.find(
-    (entry): entry is OsmdGraphicMeasure => Boolean(entry),
-  );
-  return String(measure ? measure.MeasureNumber : index + 1);
+  return measureLabels[index] ?? String(index + 1);
 }
 
 /** Toggle interactive measure selection mode ("Takt wählen"). */
@@ -323,23 +342,18 @@ function findMeasureAtPoint(
   clientX: number,
   clientY: number,
 ): number | null {
-  if (!renderer) return null;
+  if (groups.size === 0) return null;
   if (target instanceof Element) {
-    const direct = target.closest("g.vf-measure");
+    const direct = target.closest("[data-measure-index]");
     if (direct) {
-      const idx = measureIdToIndex.get(direct.id);
-      if (idx !== undefined) return idx;
+      const index = Number(direct.getAttribute("data-measure-index"));
+      if (groups.has(index)) return index;
     }
   }
 
   let bestIndex: number | null = null;
   let bestDistance = Infinity;
-  const measureList = renderer.GraphicSheet.MeasureList;
-  for (let i = 0; i < measureList.length; i++) {
-    const measure = measureList[i]?.find((entry): entry is OsmdGraphicMeasure => Boolean(entry));
-    const nodes = measure ? groups.get(String(measure.MeasureNumber)) : undefined;
-    if (!nodes?.length) continue;
-
+  for (const [index, nodes] of groups) {
     const boxes = nodes.map(node => node.getBoundingClientRect());
     const left = Math.min(...boxes.map(box => box.left));
     const right = Math.max(...boxes.map(box => box.right));
@@ -347,14 +361,14 @@ function findMeasureAtPoint(
     const bottom = Math.max(...boxes.map(box => box.bottom));
 
     if (clientX >= left && clientX <= right && clientY >= top - 12 && clientY <= bottom + 12) {
-      return i;
+      return index;
     }
     // Fall back to the closest measure on the same vertical system within a small tap margin.
     if (clientY >= top - 24 && clientY <= bottom + 24) {
       const dx = clientX < left ? left - clientX : clientX > right ? clientX - right : 0;
       if (dx < bestDistance) {
         bestDistance = dx;
-        bestIndex = i;
+        bestIndex = index;
       }
     }
   }
@@ -382,24 +396,19 @@ function selectMeasure(index: number): void {
  * Optionally glides the active staff line to the vertical center of the display.
  */
 function placeMarker(scroll: boolean, immediateScroll = false): void {
-  if (!renderer || current === null) {
+  if (current === null) {
     markerEl.hidden = true;
     return;
   }
-  const measure = renderer.GraphicSheet.MeasureList[current]?.find(
-    (entry): entry is OsmdGraphicMeasure => Boolean(entry),
-  );
-  const nodes = measure ? groups.get(String(measure.MeasureNumber)) : undefined;
+  const nodes = groups.get(current);
   if (!nodes?.length) {
     throw new Error("Der erkannte Takt fehlt in der Notenansicht.");
   }
   const boxes = nodes.map(node => node.getBoundingClientRect());
   const left = Math.min(...boxes.map(box => box.left));
   const right = Math.max(...boxes.map(box => box.right));
-  // Measure against the enclosing .staffline so the bar clears slurs, dynamics, and pedal marks.
-  const staffBoxes = nodes.map(node => (node.closest(".staffline") ?? node).getBoundingClientRect());
-  const systemTop = Math.min(...staffBoxes.map(box => box.top));
-  const bottom = Math.max(...staffBoxes.map(box => box.bottom));
+  const systemTop = Math.min(...boxes.map(box => box.top));
+  const bottom = Math.max(...boxes.map(box => box.bottom));
   const paper = paperEl.getBoundingClientRect();
   Object.assign(markerEl.style, {
     left: `${left - paper.left}px`,
@@ -416,41 +425,39 @@ function placeMarker(scroll: boolean, immediateScroll = false): void {
   }
 }
 
-/** Re-render OSMD at the current zoom level and rebuild the SVG measure index. */
-function render(): void {
-  if (!renderer) return;
-  renderer.Zoom = zoom;
-  renderer.render();
-  // Group all staff SVG nodes that share the same VexFlow measure ID.
-  groups = new Map();
-  for (const node of notationEl.querySelectorAll("g.vf-measure")) {
-    const existing = groups.get(node.id);
-    if (existing) {
-      existing.push(node);
-    } else {
-      groups.set(node.id, [node]);
-    }
-  }
-  // Map VexFlow measure IDs back to 0-based printed MeasureList indices for click selection.
-  measureIdToIndex = new Map();
-  const measureList = renderer.GraphicSheet.MeasureList;
-  for (let i = 0; i < measureList.length; i++) {
-    const measure = measureList[i]?.find((entry): entry is OsmdGraphicMeasure => Boolean(entry));
-    if (measure) {
-      const key = String(measure.MeasureNumber);
-      if (!measureIdToIndex.has(key)) {
-        measureIdToIndex.set(key, i);
-      }
-    }
-  }
+/** Load the cached or newly reflowed SVG pages at the current zoom level. */
+async function render(): Promise<boolean> {
+  if (!selected) return false;
+  const generation = ++renderGeneration;
+  const score = selected;
+  const requestedZoom = Math.round(zoom * 100);
+  const previousStatus = statusEl.textContent ?? "";
+  const loadingStatus = `Noten werden bei ${requestedZoom} % neu umbrochen …`;
+  statusEl.textContent = loadingStatus;
   zoomOutput.value = `${Math.round(100 * zoom)} %`;
   smallerButton.disabled = zoom <= MIN_ZOOM;
   largerButton.disabled = zoom >= MAX_ZOOM;
-  placeMarker(true, true);
+  try {
+    const rendered = (await (
+      await request(
+        `/api/scores/${encodeURIComponent(score.id)}/rendered?zoom=${requestedZoom}`,
+      )
+    ).json()) as RenderedScore;
+    if (generation !== renderGeneration || selected !== score) return false;
+    displayRenderedScore(rendered);
+    placeMarker(true, true);
+    if (statusEl.textContent === loadingStatus) statusEl.textContent = previousStatus;
+    return true;
+  } catch (err) {
+    if (generation === renderGeneration) {
+      statusEl.textContent = `Noten konnten nicht neu umbrochen werden: ${errorMessage(err)}`;
+    }
+    return false;
+  }
 }
 
 pickMeasureButton.onclick = () => {
-  if (!renderer) return;
+  if (groups.size === 0) return;
   setPickingMeasure(!pickingMeasure, true);
 };
 
@@ -470,7 +477,7 @@ addEventListener("keydown", event => {
 
 for (const eventName of ["fullscreenchange", "webkitfullscreenchange"] as const) {
   document.addEventListener(eventName, () => {
-    if (renderer) render();
+    if (renderedPages.length > 0 && current !== null) placeMarker(false);
   });
 }
 
@@ -481,18 +488,20 @@ for (const [button, delta] of [
   button.onclick = () => {
     zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((zoom + delta) * 10) / 10));
     localStorage.setItem("volti.zoom", String(zoom));
-    render();
+    void render();
   };
 }
 
-// Re-layout notation after horizontal viewport changes (e.g. tablet rotation).
+// Reposition the measure marker after viewport changes (e.g. tablet rotation).
 let viewportWidth = innerWidth;
 let resizeTimer: number | undefined;
 addEventListener("resize", () => {
   if (viewportWidth === innerWidth) return;
   viewportWidth = innerWidth;
   clearTimeout(resizeTimer);
-  resizeTimer = window.setTimeout(render, 150);
+  resizeTimer = window.setTimeout(() => {
+    if (renderedPages.length > 0 && current !== null) placeMarker(false);
+  }, 150);
 });
 
 /** Detect the browser's default AudioContext sample rate once for background score warmup. */
@@ -516,7 +525,55 @@ function prewarmScore(scoreId: string): void {
   fetch(`/api/scores/${scoreId}/prepare?rate=${rate}`, { method: "POST" }).catch(() => {});
 }
 
-/** Load a score's MusicXML from the server and render it in the reader view. */
+function displayRenderedScore(rendered: RenderedScore): void {
+  if (rendered.pages.length === 0 || rendered.measure_labels.length === 0) {
+    throw new Error("Das gespeicherte Notenbild ist unvollständig.");
+  }
+  const pages: HTMLDivElement[] = [];
+  const measures = new Map<number, SVGGraphicsElement[]>();
+  for (const [pageIndex, pageMarkup] of rendered.pages.entries()) {
+    const pageDocument = new DOMParser().parseFromString(pageMarkup, "image/svg+xml");
+    const pageSvg = pageDocument.documentElement;
+    if (
+      pageDocument.querySelector("parsererror") ||
+      pageSvg.localName !== "svg" ||
+      pageSvg.namespaceURI !== "http://www.w3.org/2000/svg"
+    ) {
+      throw new Error("Eine gerenderte Notenseite ist ungültig.");
+    }
+    const wrapper = document.createElement("div");
+    wrapper.className = "score-page";
+    const svg = document.importNode(pageSvg, true);
+    if (!(svg instanceof SVGSVGElement)) {
+      throw new Error("Eine gerenderte Notenseite ist ungültig.");
+    }
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", `Notenseite ${pageIndex + 1}`);
+    for (const measure of svg.querySelectorAll<SVGGraphicsElement>("[data-measure-index]")) {
+      const index = Number(measure.getAttribute("data-measure-index"));
+      if (!Number.isInteger(index) || index < 0 || index >= rendered.measure_labels.length) {
+        throw new Error("Das gespeicherte Notenbild enthält eine ungültige Taktposition.");
+      }
+      const nodes = measures.get(index) ?? [];
+      nodes.push(measure);
+      measures.set(index, nodes);
+    }
+    wrapper.append(svg);
+    pages.push(wrapper);
+  }
+  if (
+    measures.size !== rendered.measure_labels.length ||
+    rendered.measure_labels.some((_, index) => !measures.has(index))
+  ) {
+    throw new Error("Das gespeicherte Notenbild enthält nicht alle Takte.");
+  }
+  notationEl.replaceChildren(...pages);
+  renderedPages = pages;
+  measureLabels = rendered.measure_labels;
+  groups = measures;
+}
+
+/** Load a server-rendered score in the reader view. */
 async function openScore(score: ScoreSummary): Promise<void> {
   void enterFullscreen();
   const generation = ++viewGeneration;
@@ -525,24 +582,13 @@ async function openScore(score: ScoreSummary): Promise<void> {
   libraryView.hidden = true;
   readerView.hidden = false;
   titleEl.textContent = score.title;
-  statusEl.textContent = "Noten werden gesetzt …";
+  statusEl.textContent = "Notenbild wird geladen …";
   pickMeasureButton.disabled = true;
   listenButton.disabled = true;
   prewarmScore(score.id);
   try {
-    const xml = await (await request(`/api/scores/${score.id}`)).text();
+    if (!(await render())) return;
     if (generation !== viewGeneration) return;
-    const osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(notationEl, {
-      autoResize: false,
-      backend: "svg",
-      drawTitle: false,
-      disableCursor: true,
-      renderSingleHorizontalStaffline: false,
-    });
-    await osmd.load(new DOMParser().parseFromString(xml, "application/xml"));
-    if (generation !== viewGeneration) return;
-    renderer = osmd;
-    render();
     pickMeasureButton.disabled = false;
     listenButton.disabled = false;
     statusEl.textContent = "Bereit. Zum Mitlesen am Stückanfang beginnen oder einen Takt wählen.";
@@ -579,11 +625,12 @@ function stop(message = "Angehalten."): void {
 backButton.onclick = () => {
   leaveFullscreen();
   ++viewGeneration;
+  ++renderGeneration;
   stop();
-  renderer = null;
+  renderedPages = [];
+  measureLabels = [];
   selected = null;
   groups.clear();
-  measureIdToIndex.clear();
   pickMeasureButton.disabled = true;
   notationEl.replaceChildren();
   readerView.hidden = true;

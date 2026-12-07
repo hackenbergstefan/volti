@@ -1,7 +1,5 @@
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /frontend
-RUN npm pack --ignore-scripts opensheetmusicdisplay@1.9.7 --silent \
-    && tar -xzf opensheetmusicdisplay-1.9.7.tgz package/build/opensheetmusicdisplay.min.js package/LICENSE
 COPY package.json package-lock.json tsconfig.json ./
 RUN npm ci
 COPY frontend ./frontend
@@ -21,8 +19,6 @@ RUN uv sync --locked --no-cache \
 COPY examples/*.xml ./examples/
 COPY volti ./volti
 COPY static ./static
-COPY --from=frontend /frontend/package/build/opensheetmusicdisplay.min.js static/vendor/osmd.js
-COPY --from=frontend /frontend/package/LICENSE static/vendor/OSMD-LICENSE
 COPY --from=frontend /frontend/static/dist ./static/dist
 EXPOSE 3000
 CMD ["uvicorn", "volti.app:app", "--host", "0.0.0.0", "--port", "3000", "--ws-max-size", "16384", "--ws-max-queue", "8"]
