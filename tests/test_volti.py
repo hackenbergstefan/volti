@@ -8,7 +8,7 @@ import partitura
 import pytest
 
 from volti.library import Library
-from volti.tracking import Tracker, prepare_score
+from volti.tracking import Tempo, Tracker, prepare_score
 
 
 def study(repeat: bool = False) -> bytes:
@@ -136,3 +136,52 @@ def test_prepared_score_cache_and_isolation() -> None:
     assert t1.index == 0
     assert t2.index == 2
     assert t1.mm.score_follower is not t2.mm.score_follower
+
+
+def test_tempo_handles_slow_staircase_jitter_and_changes() -> None:
+    """Verify Tempo stays accurate on slow playing, OLTW plateaus/jitter, and tempo changes."""
+    # Staircase progress (1.33 quarters every 1.33s = 60 BPM) must not stall out or oscillate.
+    staircase = Tempo()
+    q = 0.0
+    staircase_vals: list[int] = []
+    for step in range(300):
+        sec = step / 30.0
+        if step > 0 and step % 40 == 0:
+            q += 40 / 30.0
+        bpm = staircase.update(sec, q)
+        if bpm is not None:
+            staircase_vals.append(bpm)
+    assert len(staircase_vals) > 200
+    assert median(staircase_vals) == pytest.approx(60, abs=2)
+
+    # Slow tempo (30 BPM) with minor backward OLTW jitter still produces a valid estimate.
+    slow = Tempo()
+    q = 0.0
+    slow_vals: list[int] = []
+    for step in range(360):
+        sec = step / 30.0
+        q += (30.0 / 60.0) / 30.0
+        jittered = q - (0.08 if step % 25 == 0 else 0.0)
+        bpm = slow.update(sec, jittered)
+        if bpm is not None:
+            slow_vals.append(bpm)
+    assert len(slow_vals) > 200
+    assert median(slow_vals) == pytest.approx(30, abs=2)
+
+    # Tempo change from 60 BPM to 120 BPM converges cleanly to the new musical speed.
+    changing = Tempo()
+    q = 0.0
+    early: list[int] = []
+    late: list[int] = []
+    for step in range(600):
+        sec = step / 30.0
+        q += ((60.0 if sec < 10.0 else 120.0) / 60.0) / 30.0
+        bpm = changing.update(sec, q)
+        if bpm is not None:
+            if 4.0 <= sec < 10.0:
+                early.append(bpm)
+            elif 15.0 <= sec < 20.0:
+                late.append(bpm)
+    assert median(early) == pytest.approx(60, abs=2)
+    assert median(late) == pytest.approx(120, abs=3)
+

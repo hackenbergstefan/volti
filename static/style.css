@@ -19,12 +19,15 @@ h1 { font: 500 clamp(2rem, 5vw, 3rem) Georgia, serif; margin: .3em 0 .7em; }
 .card { display: block; width: 100%; text-align: left; padding: 1rem; }
 .card span { display: block; font-size: .88rem; color: #586963; overflow-wrap: anywhere; }
 #reader { background: white; min-height: 100vh; }
-#toolbar { position: sticky; top: 0; z-index: 2; background: #f4f6f2; border-bottom: 1px solid #d0d9d3; padding: .45rem .7rem; }
-#title { flex: 1; min-width: 6rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#status { flex: 0 0 100%; color: #455b53; font-size: .85rem; }
+#toolbar { position: sticky; top: 0; z-index: 2; background: #f4f6f2; border-bottom: 1px solid #d0d9d3; padding: .2rem .5rem; gap: .25rem .45rem; }
+#toolbar button { min-height: 32px; padding: .15rem .5rem; font-size: .85rem; border-radius: .4rem; }
+#toolbar .controls { gap: .3rem; font-size: .85rem; }
+.meta { flex: 1; min-width: 8rem; display: flex; flex-direction: column; overflow: hidden; line-height: 1.15; }
+#title { font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { color: #455b53; font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #zoom, .tempo { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tempo { margin: 0 .5em; }
-#paper { position: relative; padding: .3rem .4rem 2rem; }
+.tempo { margin: 0 .25rem; }
+#paper { position: relative; padding: .3rem .4rem 50vh; }
 #paper.picking, #paper.picking g.vf-measure { cursor: pointer; }
 #marker { position: absolute; background: #008467; border-radius: 3px; height: 4px; pointer-events: none; }
 @media (max-width: 660px) { .controls { flex-basis: 100%; } }

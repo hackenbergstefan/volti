@@ -163,39 +163,109 @@ def prepare_score(xml: bytes, rate: int) -> PreparedScore:
 class Tempo:
     """Estimate quarter notes per minute using audio sample time, not packet arrival time."""
 
-    def __init__(self):
+    WINDOW_SECONDS = 4.0
+    MAX_WINDOW_SECONDS = 6.0
+    MIN_SPAN_SECONDS = 1.2
+    MIN_SPAN_QUARTERS = 1.0
+    STALL_SECONDS = 2.5
+    MIN_BPM = 15.0
+    MAX_BPM = 300.0
+    SMOOTHING_TAU = 0.6
+
+    def __init__(self) -> None:
+        # Store strictly advancing (sample_seconds, quarter_position) anchor points
+        # so flat OLTW plateaus between note onsets do not skew the slope estimate.
         self.points: deque[tuple[float, float]] = deque()
+        self.last_seconds = 0.0
         self.last_advance = 0.0
+        self._smoothed: float | None = None
+
+    def reset(self) -> None:
+        """Clear accumulated tempo history and smoothed BPM state."""
+        self.points.clear()
+        self._smoothed = None
+
+    def _estimate_raw_bpm(self) -> float | None:
+        """Estimate instantaneous quarter-note BPM via median of well-separated secant slopes."""
+        pts = np.asarray(self.points, dtype=np.float64)
+        ts = pts[:, 0]
+        qs = pts[:, 1]
+        span_t = ts[-1] - ts[0]
+        span_q = qs[-1] - qs[0]
+        if span_t < self.MIN_SPAN_SECONDS or span_q < self.MIN_SPAN_QUARTERS:
+            return None
+        min_dt = max(0.75, span_t * 0.45)
+        slopes: list[float] = []
+        j = 1
+        n = len(ts)
+        for i in range(n - 1):
+            while j < n and ts[j] - ts[i] < min_dt:
+                j += 1
+            if j >= n:
+                break
+            dt = ts[j] - ts[i]
+            dq = qs[j] - qs[i]
+            if dt > 0 and dq > 0:
+                slopes.append(60.0 * dq / dt)
+        if not slopes:
+            return 60.0 * span_q / span_t
+        return float(np.median(slopes))
 
     def update(self, seconds: float, quarter: float) -> int | None:
         """Record a ``(sample_seconds, quarter_position)`` observation and estimate BPM.
 
-        Fits an ordinary least-squares slope over the last 3 seconds of steady
-        forward progress, returning None during pauses, jumps, or insufficient span.
+        Computes a robust quarter-notes-per-minute slope over recent advancing
+        anchor points with exponential smoothing, returning None during pauses,
+        large jumps, or insufficient musical span.
         """
-        if self.points:
-            t, q = self.points[-1]
-            delta = quarter - q
-            # Reset the regression window on time gaps, backwards jumps, or implausible leaps.
-            if seconds <= t or seconds - t > 1 or delta < -0.05 or delta > max(1, 5 * (seconds - t)):
-                self.points.clear()
-            elif delta > 0.001:
-                self.last_advance = seconds
-        if not self.points:
+        if not self.points or seconds <= self.last_seconds or seconds - self.last_seconds > self.STALL_SECONDS:
+            self.reset()
+            self.points.append((seconds, quarter))
+            self.last_seconds = seconds
             self.last_advance = seconds
-        # Clear stale tempo history if the score position has stalled for more than 1.2s.
-        if seconds - self.last_advance > 1.2:
-            self.points.clear()
-        self.points.append((seconds, quarter))
-        while self.points[0][0] < seconds - 3:
-            self.points.popleft()
-        t0, q0 = self.points[0]
-        if seconds - t0 < 1.5 or quarter - q0 < 1.5:
             return None
-        ts, qs = np.array(self.points).T
-        offsets = ts - ts.mean()
-        bpm = round(float(60 * offsets.dot(qs - qs.mean()) / offsets.dot(offsets)))
-        return bpm if 15 <= bpm <= 300 else None
+
+        dt = seconds - self.last_seconds
+        self.last_seconds = seconds
+        prev_q = self.points[-1][1]
+        delta = quarter - prev_q
+
+        # Reset on genuine large backward jumps (e.g. re-sync or repeat jump).
+        if delta < -0.5:
+            self.reset()
+            self.points.append((seconds, quarter))
+            self.last_advance = seconds
+            return None
+
+        # Ignore flat plateaus and tiny backward OLTW jitter without wiping history.
+        if delta <= 1e-4:
+            if seconds - self.last_advance > self.STALL_SECONDS:
+                self.reset()
+                return None
+            return round(self._smoothed) if self._smoothed is not None else None
+
+        self.last_advance = seconds
+        self.points.append((seconds, quarter))
+
+        # Keep at least WINDOW_SECONDS, extending up to MAX_WINDOW_SECONDS for slow tempos.
+        while len(self.points) > 2:
+            age = seconds - self.points[0][0]
+            next_quarters = quarter - self.points[1][1]
+            if age > self.MAX_WINDOW_SECONDS or (age > self.WINDOW_SECONDS and next_quarters >= 2.0):
+                self.points.popleft()
+            else:
+                break
+
+        raw_bpm = self._estimate_raw_bpm()
+        if raw_bpm is None or not (self.MIN_BPM <= raw_bpm <= self.MAX_BPM):
+            return round(self._smoothed) if self._smoothed is not None else None
+
+        if self._smoothed is None:
+            self._smoothed = raw_bpm
+        else:
+            alpha = 1.0 - float(np.exp(-dt / self.SMOOTHING_TAU))
+            self._smoothed += alpha * (raw_bpm - self._smoothed)
+        return round(self._smoothed)
 
 
 class BrowserInput:
@@ -287,11 +357,12 @@ class Tracker:
         self.frames += 1
         window = np.concatenate((self.previous, frame))
         self.previous = frame
-        if np.max(np.abs(window)) < 0.001:
+        rms = float(np.sqrt(np.mean(window * window)))
+        if rms < 0.003:
             # Drop the BPM readout after 1.2s of silence while keeping the measure marker in place.
             if seconds - self.last_sound > 1.2:
                 self.bpm = None
-                self.tempo.points.clear()
+                self.tempo.reset()
         elif self.mm.score_follower.is_still_following():
             self.last_sound = seconds
             features, timestamp = self.mm.processor((window, seconds))

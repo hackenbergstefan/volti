@@ -37,13 +37,9 @@ interface FullscreenDocument extends Document {
 const MAX_SCORE_BYTES = 8 * 1024 * 1024;
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 1.8;
-// Begin scrolling once the active measure passes the upper half of the readable area,
-// gliding it smoothly into the upper reading zone instead of waiting for the bottom edge.
-const SCROLL_TRIGGER_RATIO = 0.45;
-const SCROLL_TARGET_RATIO = 0.12;
-const SCROLL_MIN_DURATION_MS = 1200;
-const SCROLL_MAX_DURATION_MS = 2600;
-const SCROLL_MS_PER_PIXEL = 6;
+const SCROLL_MIN_DURATION_MS = 600;
+const SCROLL_MAX_DURATION_MS = 1800;
+const SCROLL_MS_PER_PIXEL = 5;
 
 /** Look up a required DOM element by ID so downstream code stays non-null. */
 function getElement<T extends HTMLElement>(id: string): T {
@@ -371,7 +367,7 @@ function selectMeasure(index: number): void {
 
 /**
  * Position the green marker bar below the active measure across both staves.
- * Optionally starts an early, gentle scroll before the active system nears the bottom.
+ * Optionally glides the active staff line to the vertical center of the display.
  */
 function placeMarker(scroll: boolean, immediateScroll = false): void {
   if (!renderer || current === null) {
@@ -389,9 +385,9 @@ function placeMarker(scroll: boolean, immediateScroll = false): void {
   const left = Math.min(...boxes.map(box => box.left));
   const right = Math.max(...boxes.map(box => box.right));
   // Measure against the enclosing .staffline so the bar clears slurs, dynamics, and pedal marks.
-  const bottom = Math.max(
-    ...nodes.map(node => (node.closest(".staffline") ?? node).getBoundingClientRect().bottom),
-  );
+  const staffBoxes = nodes.map(node => (node.closest(".staffline") ?? node).getBoundingClientRect());
+  const systemTop = Math.min(...staffBoxes.map(box => box.top));
+  const bottom = Math.max(...staffBoxes.map(box => box.bottom));
   const paper = paperEl.getBoundingClientRect();
   Object.assign(markerEl.style, {
     left: `${left - paper.left}px`,
@@ -401,20 +397,10 @@ function placeMarker(scroll: boolean, immediateScroll = false): void {
   markerEl.hidden = false;
 
   if (scroll) {
-    const top = Math.min(...boxes.map(box => box.top));
     const toolbarBottom = toolbarEl.getBoundingClientRect().bottom;
-    const availableHeight = Math.max(1, innerHeight - toolbarBottom);
-    const desiredTop = toolbarBottom + Math.min(48, availableHeight * SCROLL_TARGET_RATIO);
-    const triggerBottom = toolbarBottom + availableHeight * SCROLL_TRIGGER_RATIO;
-    const docTop = window.scrollY + top;
-    const docBottom = window.scrollY + bottom;
-    // Compare against the planned resting scroll position so mid-glide updates do not re-trigger.
-    const effectiveScrollY = scrollTargetY ?? window.scrollY;
-    const projectedTop = docTop - effectiveScrollY;
-    const projectedBottom = docBottom - effectiveScrollY;
-    if (projectedTop < toolbarBottom + 16 || projectedBottom > triggerBottom) {
-      scrollToSlowly(docTop - desiredTop, immediateScroll);
-    }
+    const viewportCenter = toolbarBottom + Math.max(1, innerHeight - toolbarBottom) / 2;
+    const docSystemCenter = window.scrollY + (systemTop + bottom) / 2;
+    scrollToSlowly(docSystemCenter - viewportCenter, immediateScroll);
   }
 }
 

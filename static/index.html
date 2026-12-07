@@ -19,14 +19,16 @@
 <section id="reader" hidden aria-label="Notenständer">
   <header id="toolbar">
     <button id="back" aria-label="Zur Bibliothek">← Bibliothek</button>
-    <strong id="title"></strong>
+    <div class="meta">
+      <strong id="title"></strong>
+      <span id="status" role="status"></span>
+    </div>
     <div class="controls">
       <button id="smaller" aria-label="Noten verkleinern">−</button><output id="zoom"></output><button id="larger" aria-label="Noten vergrößern">+</button>
       <span class="tempo"><b id="bpm">—</b> BPM</span>
       <button id="pick-measure" aria-pressed="false" disabled>Takt wählen</button>
       <button id="listen">Mithören</button>
     </div>
-    <span id="status" role="status"></span>
   </header>
   <div id="paper"><div id="notation"></div><div id="marker" hidden></div></div>
 </section>
